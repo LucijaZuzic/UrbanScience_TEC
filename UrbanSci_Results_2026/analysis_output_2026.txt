@@ -1,0 +1,193 @@
+====================================================================
+ URBAN GNSS AMBIENT-AWARENESS TEC MODELLING PIPELINE (2026 CAMPAIGN)
+====================================================================
+
+
+--- Extracted Klobuchar Coefficients (RINEX .26n) ---
+  DOY        A1         A2         A3         A4     B1      B2      B3      B4
+1  19 1.956e-08 -7.451e-09 -5.960e-08  1.192e-07 137200 -163800   65540  -65540
+2  20 2.142e-08  0.000e+00 -1.192e-07  1.192e-07 143400 -180200       0   65540
+3  21 2.421e-08  7.451e-09 -1.192e-07  1.192e-07 145400 -180200       0  131100
+4 184 1.770e-08  2.235e-08 -1.192e-07 -5.960e-08 129000  163800 -196600 -262100
+5 185 1.770e-08  2.235e-08 -1.192e-07 -5.960e-08 129000  163800 -196600 -262100
+6 186 1.397e-08  2.235e-08 -5.960e-08 -1.192e-07 112600  163800  -65540 -458800
+
+--- Parsed 5-min Target GPS VTEC Summary (Nanoose Bay) ---
+    datetime                        TEC              DOY               Case           dTEC           
+ Min.   :2026-01-18 00:00:00   Min.   : 0.990   Min.   : 18.0   Length   :1730   Min.   :-28.015000  
+ 1st Qu.:2026-01-20 11:56:15   1st Qu.: 6.736   1st Qu.: 20.0   N.unique :   2   1st Qu.: -0.355000  
+ Median :2026-04-12 11:57:30   Median :14.655   Median :102.0   N.blank  :   0   Median :  0.010000  
+ Mean   :2026-04-12 23:53:20   Mean   :15.342   Mean   :102.5   Min.nchar:  13   Mean   : -0.006635  
+ 3rd Qu.:2026-07-04 11:53:45   3rd Qu.:21.745   3rd Qu.:185.0   Max.nchar:  13   3rd Qu.:  0.380000  
+ Max.   :2026-07-05 23:55:00   Max.   :62.135   Max.   :186.0                    Max.   :  9.255000  
+                                                                                 NAs    :2           
+
+--- Parsed 5-min Geomagnetic Components Summary (Victoria, BC) ---
+    datetime                         Bx              By             Bz             DOY               Case           dBx            
+ Min.   :2026-01-19 00:00:00   Min.   :16745   Min.   :4470   Min.   :47995   Min.   : 19.0   Length   :1728   Min.   :-394.94400  
+ 1st Qu.:2026-01-20 11:58:45   1st Qu.:18014   1st Qu.:4934   1st Qu.:49139   1st Qu.: 20.0   N.unique :   2   1st Qu.:  -2.61000  
+ Median :2026-04-12 23:57:30   Median :18065   Median :4957   Median :49155   Median :102.5   N.blank  :   0   Median :   0.09500  
+ Mean   :2026-04-12 23:57:30   Mean   :18037   Mean   :4953   Mean   :49166   Mean   :102.5   Min.nchar:  13   Mean   :  -0.03384  
+ 3rd Qu.:2026-07-04 11:56:15   3rd Qu.:18091   3rd Qu.:4976   3rd Qu.:49211   3rd Qu.:185.0   Max.nchar:  13   3rd Qu.:   2.90700  
+ Max.   :2026-07-05 23:55:00   Max.   :18385   Max.   :5513   Max.   :49545   Max.   :186.0                    Max.   : 569.41000  
+                                                                                                               NAs    :2           
+      dBy                  dBz            
+ Min.   :-286.09600   Min.   :-494.04600  
+ 1st Qu.:  -2.18450   1st Qu.:  -1.09200  
+ Median :   0.10200   Median :   0.00700  
+ Mean   :  -0.00184   Mean   :   0.03309  
+ 3rd Qu.:   2.31950   3rd Qu.:   1.45750  
+ Max.   : 350.85800   Max.   : 480.56000  
+ NAs    :2            NAs    :2           
+
+--- Parsed 5-min SID VLF Observations Summary (JPO Station) ---
+    datetime                          Case        signal_NAA          signal_NLK          signal_NML          signal_NPM       
+ Min.   :2026-01-19 00:00:00   Length   :1440   Min.   :1.149e+16   Min.   :7.595e+16   Min.   :2.233e+16   Min.   :2.564e+16  
+ 1st Qu.:2026-01-20 05:58:45   N.unique :   2   1st Qu.:2.172e+16   1st Qu.:1.374e+18   1st Qu.:5.437e+16   1st Qu.:1.044e+17  
+ Median :2026-01-21 11:57:30   N.blank  :   0   Median :3.751e+16   Median :2.311e+18   Median :7.104e+16   Median :2.005e+17  
+ Mean   :2026-03-27 07:09:30   Min.nchar:  13   Mean   :3.416e+16   Mean   :2.548e+18   Mean   :8.097e+16   Mean   :2.296e+17  
+ 3rd Qu.:2026-07-03 17:56:15   Max.nchar:  13   3rd Qu.:4.374e+16   3rd Qu.:3.216e+18   3rd Qu.:9.621e+16   3rd Qu.:3.395e+17  
+ Max.   :2026-07-04 23:55:00                    Max.   :5.644e+16   Max.   :1.029e+19   Max.   :2.258e+17   Max.   :6.808e+17  
+                                                                                                                               
+   signal_NWC         dSignal_NAA          dSignal_NLK          dSignal_NML          dSignal_NPM          dSignal_NWC        
+ Min.   :9.854e+15   Min.   :-2.892e+16   Min.   :-3.136e+18   Min.   :-7.137e+16   Min.   :-2.009e+17   Min.   :-4.119e+16  
+ 1st Qu.:2.169e+16   1st Qu.:-1.553e+15   1st Qu.:-1.823e+17   1st Qu.:-4.810e+15   1st Qu.:-8.421e+15   1st Qu.:-2.375e+15  
+ Median :3.592e+16   Median :-3.193e+13   Median : 9.379e+15   Median :-4.992e+13   Median : 1.091e+14   Median : 7.537e+13  
+ Mean   :3.609e+16   Mean   : 8.498e+12   Mean   : 5.682e+14   Mean   : 1.285e+13   Mean   : 9.345e+13   Mean   : 1.262e+13  
+ 3rd Qu.:4.706e+16   3rd Qu.: 1.539e+15   3rd Qu.: 2.412e+17   3rd Qu.: 4.854e+15   3rd Qu.: 9.193e+15   3rd Qu.: 2.423e+15  
+ Max.   :8.413e+16   Max.   : 3.012e+16   Max.   : 2.665e+18   Max.   : 7.536e+16   Max.   : 1.692e+17   Max.   : 3.587e+16  
+                     NAs    :2            NAs    :2            NAs    :2            NAs    :2            NAs    :2           
+   SID_Az_EW            SID_Az_NS        
+ Min.   :-1.6407167   Min.   :-1.738693  
+ 1st Qu.:-0.1657434   1st Qu.:-0.147939  
+ Median :-0.0001875   Median : 0.001714  
+ Mean   : 0.0000000   Mean   : 0.000000  
+ 3rd Qu.: 0.1644570   3rd Qu.: 0.153511  
+ Max.   : 1.5654432   Max.   : 1.994172  
+                                         
+
+Synchronised 5-minute multi-sensor dataset size: N = 1438 epochs
+Unique TEC values = 1285 
+SD = 11.25662 
+Included Predictors:
+ [1] "Bx"          "By"          "Bz"          "dBx"         "dBy"         "dBz"         "signal_NAA"  "signal_NLK"  "signal_NML" 
+[10] "signal_NPM"  "signal_NWC"  "dSignal_NAA" "dSignal_NLK" "dSignal_NML" "dSignal_NPM" "dSignal_NWC" "SID_Az_EW"   "SID_Az_NS"  
+    datetime                        DOY                Case           TEC         Klobuchar_TEC          Bx              By      
+ Min.   :2026-01-19 00:05:00   Min.   : 19.00   Length   :1438   Min.   : 0.990   Min.   : 9.232   Min.   :16745   Min.   :4470  
+ 1st Qu.:2026-01-20 06:01:15   1st Qu.: 20.00   N.unique :   2   1st Qu.: 5.339   1st Qu.: 9.232   1st Qu.:18004   1st Qu.:4932  
+ Median :2026-01-21 11:57:30   Median : 21.00   N.blank  :   0   Median :13.445   Median :18.864   Median :18051   Median :4961  
+ Mean   :2026-03-27 06:39:03   Mean   : 85.78   Min.nchar:  13   Mean   :15.096   Mean   :20.073   Mean   :18030   Mean   :4954  
+ 3rd Qu.:2026-07-03 17:58:45   3rd Qu.:184.00   Max.nchar:  13   3rd Qu.:22.456   3rd Qu.:29.241   3rd Qu.:18096   3rd Qu.:4979  
+ Max.   :2026-07-04 23:55:00   Max.   :185.00                    Max.   :62.135   Max.   :43.902   Max.   :18385   Max.   :5513  
+       Bz             dBx                  dBy                  dBz               signal_NAA          signal_NLK          signal_NML       
+ Min.   :47995   Min.   :-394.94400   Min.   :-286.09600   Min.   :-494.04600   Min.   :1.149e+16   Min.   :7.595e+16   Min.   :2.233e+16  
+ 1st Qu.:49139   1st Qu.:  -3.05950   1st Qu.:  -2.56900   1st Qu.:  -1.33400   1st Qu.:2.175e+16   1st Qu.:1.375e+18   1st Qu.:5.449e+16  
+ Median :49180   Median :   0.10700   Median :   0.09600   Median :  -0.01200   Median :3.754e+16   Median :2.311e+18   Median :7.115e+16  
+ Mean   :49170   Mean   :  -0.04121   Mean   :  -0.00534   Mean   :   0.02195   Mean   :3.418e+16   Mean   :2.549e+18   Mean   :8.102e+16  
+ 3rd Qu.:49224   3rd Qu.:   3.23600   3rd Qu.:   3.32850   3rd Qu.:   1.68250   3rd Qu.:4.375e+16   3rd Qu.:3.218e+18   3rd Qu.:9.622e+16  
+ Max.   :49545   Max.   : 569.41000   Max.   : 350.85800   Max.   : 480.56000   Max.   :5.644e+16   Max.   :1.029e+19   Max.   :2.258e+17  
+   signal_NPM          signal_NWC         dSignal_NAA          dSignal_NLK          dSignal_NML          dSignal_NPM        
+ Min.   :2.564e+16   Min.   :9.854e+15   Min.   :-2.892e+16   Min.   :-3.136e+18   Min.   :-7.137e+16   Min.   :-2.009e+17  
+ 1st Qu.:1.044e+17   1st Qu.:2.171e+16   1st Qu.:-1.553e+15   1st Qu.:-1.823e+17   1st Qu.:-4.810e+15   1st Qu.:-8.421e+15  
+ Median :2.006e+17   Median :3.593e+16   Median :-3.193e+13   Median : 9.379e+15   Median :-4.992e+13   Median : 1.091e+14  
+ Mean   :2.298e+17   Mean   :3.611e+16   Mean   : 8.498e+12   Mean   : 5.682e+14   Mean   : 1.285e+13   Mean   : 9.345e+13  
+ 3rd Qu.:3.399e+17   3rd Qu.:4.706e+16   3rd Qu.: 1.539e+15   3rd Qu.: 2.412e+17   3rd Qu.: 4.854e+15   3rd Qu.: 9.193e+15  
+ Max.   :6.808e+17   Max.   :8.413e+16   Max.   : 3.012e+16   Max.   : 2.665e+18   Max.   : 7.536e+16   Max.   : 1.692e+17  
+  dSignal_NWC           SID_Az_EW            SID_Az_NS       
+ Min.   :-4.119e+16   Min.   :-1.6407167   Min.   :-1.73869  
+ 1st Qu.:-2.375e+15   1st Qu.:-0.1661161   1st Qu.:-0.14802  
+ Median : 7.537e+13   Median :-0.0004243   Median : 0.00221  
+ Mean   : 1.262e+13   Mean   : 0.0000000   Mean   : 0.00000  
+ 3rd Qu.: 2.423e+15   3rd Qu.: 0.1647411   3rd Qu.: 0.15413  
+ Max.   : 3.587e+16   Max.   : 1.5654432   Max.   : 1.99417  
+
+--- PEARSON CORRELATION MATRIX ---
+               TEC     Bx     By     Bz    dBx    dBy    dBz signal_NAA signal_NLK signal_NML signal_NPM signal_NWC dSignal_NAA dSignal_NLK
+TEC          1.000  0.118  0.097  0.174  0.017 -0.018  0.006     -0.307     -0.024     -0.311     -0.455     -0.385      -0.004      -0.014
+Bx           0.118  1.000  0.239  0.507  0.134 -0.054  0.029     -0.151     -0.050      0.006     -0.150     -0.110       0.010       0.012
+By           0.097  0.239  1.000  0.507  0.113  0.221  0.120     -0.155      0.010      0.127     -0.068     -0.162      -0.009      -0.026
+Bz           0.174  0.507  0.507  1.000  0.157  0.042  0.128     -0.139     -0.100      0.219     -0.192     -0.136       0.008       0.002
+dBx          0.017  0.134  0.113  0.157  1.000  0.055  0.721     -0.006     -0.022      0.017      0.007     -0.013       0.016      -0.017
+dBy         -0.018 -0.054  0.221  0.042  0.055  1.000  0.437      0.009      0.018      0.002     -0.009     -0.002       0.002      -0.010
+dBz          0.006  0.029  0.120  0.128  0.721  0.437  1.000     -0.008     -0.001     -0.006     -0.013     -0.002       0.011       0.007
+signal_NAA  -0.307 -0.151 -0.155 -0.139 -0.006  0.009 -0.008      1.000      0.098      0.235      0.131      0.742       0.187       0.018
+signal_NLK  -0.024 -0.050  0.010 -0.100 -0.022  0.018 -0.001      0.098      1.000      0.311      0.304      0.203      -0.017       0.183
+signal_NML  -0.311  0.006  0.127  0.219  0.017  0.002 -0.006      0.235      0.311      1.000      0.433      0.348       0.041       0.016
+signal_NPM  -0.455 -0.150 -0.068 -0.192  0.007 -0.009 -0.013      0.131      0.304      0.433      1.000      0.268       0.025      -0.012
+signal_NWC  -0.385 -0.110 -0.162 -0.136 -0.013 -0.002 -0.002      0.742      0.203      0.348      0.268      1.000       0.096       0.003
+dSignal_NAA -0.004  0.010 -0.009  0.008  0.016  0.002  0.011      0.187     -0.017      0.041      0.025      0.096       1.000       0.008
+dSignal_NLK -0.014  0.012 -0.026  0.002 -0.017 -0.010  0.007      0.018      0.183      0.016     -0.012      0.003       0.008       1.000
+dSignal_NML -0.005 -0.006  0.021  0.013  0.033  0.054  0.028      0.056     -0.034      0.135     -0.024      0.011       0.308      -0.028
+dSignal_NPM  0.022 -0.013  0.031  0.019 -0.009  0.009 -0.011     -0.009     -0.013      0.048      0.078     -0.076       0.150      -0.093
+dSignal_NWC -0.011  0.007 -0.009 -0.002 -0.012 -0.027 -0.018      0.131     -0.003      0.055      0.051      0.182       0.618       0.012
+SID_Az_EW    0.015 -0.009  0.012 -0.007 -0.030 -0.038 -0.039     -0.094     -0.061     -0.071      0.057     -0.010      -0.432      -0.482
+SID_Az_NS   -0.002  0.004  0.002  0.015 -0.004  0.001 -0.001      0.124      0.056      0.093      0.057      0.072       0.687       0.368
+            dSignal_NML dSignal_NPM dSignal_NWC SID_Az_EW SID_Az_NS
+TEC              -0.005       0.022      -0.011     0.015    -0.002
+Bx               -0.006      -0.013       0.007    -0.009     0.004
+By                0.021       0.031      -0.009     0.012     0.002
+Bz                0.013       0.019      -0.002    -0.007     0.015
+dBx               0.033      -0.009      -0.012    -0.030    -0.004
+dBy               0.054       0.009      -0.027    -0.038     0.001
+dBz               0.028      -0.011      -0.018    -0.039    -0.001
+signal_NAA        0.056      -0.009       0.131    -0.094     0.124
+signal_NLK       -0.034      -0.013      -0.003    -0.061     0.056
+signal_NML        0.135       0.048       0.055    -0.071     0.093
+signal_NPM       -0.024       0.078       0.051     0.057     0.057
+signal_NWC        0.011      -0.076       0.182    -0.010     0.072
+dSignal_NAA       0.308       0.150       0.618    -0.432     0.687
+dSignal_NLK      -0.028      -0.093       0.012    -0.482     0.368
+dSignal_NML       1.000       0.040       0.239    -0.653     0.408
+dSignal_NPM       0.040       1.000       0.122     0.359     0.546
+dSignal_NWC       0.239       0.122       1.000    -0.012     0.715
+SID_Az_EW        -0.653       0.359      -0.012     1.000    -0.291
+SID_Az_NS         0.408       0.546       0.715    -0.291     1.000
+
+--- KOLMOGOROV-SMIRNOV NORMALITY TESTS ---
+Variable TEC           : D = 0.1077, p-value = 6.4579e-15
+Variable Bx            : D = 0.1949, p-value = 6.8513e-48
+Variable By            : D = 0.1581, p-value = 1.2451e-31
+Variable Bz            : D = 0.2046, p-value = 1.0963e-52
+Variable dBx           : D = 0.2587, p-value = 5.3244e-84
+Variable dBy           : D = 0.2671, p-value = 1.4565e-89
+Variable dBz           : D = 0.2928, p-value = 1.6021e-107
+Variable signal_NAA    : D = 0.1170, p-value = 1.5699e-17
+Variable signal_NLK    : D = 0.1057, p-value = 2.2799e-14
+Variable signal_NML    : D = 0.1386, p-value = 1.9802e-24
+Variable signal_NPM    : D = 0.1059, p-value = 1.9198e-14
+Variable signal_NWC    : D = 0.0912, p-value = 8.3652e-11
+Variable dSignal_NAA   : D = 0.1435, p-value = 3.6678e-26
+Variable dSignal_NLK   : D = 0.1381, p-value = 3.0205e-24
+Variable dSignal_NML   : D = 0.0773, p-value = 6.8811e-08
+Variable dSignal_NPM   : D = 0.1155, p-value = 4.3068e-17
+Variable dSignal_NWC   : D = 0.1025, p-value = 1.5022e-13
+Variable SID_Az_EW     : D = 0.0511, p-value = 1.0973e-03
+Variable SID_Az_NS     : D = 0.0905, p-value = 1.1740e-10
+
+--- Training Model: LM (lm) ---
+Parametric LM Train AIC = 8349.40 | BIC = 8440.29
+
+--- Training Model: KNN (knn) ---
+
+--- Training Model: NN (nnet) ---
+
+--- Training Model: RF (ranger) ---
+
+--- Training Model: SGB (gbm) ---
+
+====================================================================
+ MASTER PERFORMANCE METRICS TABLE (TEST PARTITION + KLOBUCHAR)
+====================================================================
+  name   RMSE Rsquared adjRsquared   MAE  AIC  BIC training_s testing_s
+1   LM 10.074   0.2602      0.2103 7.094 2171 2240     66.690  0.011528
+2  KNN  7.171   0.6248      0.5995 4.346 1977 2046      1.672  0.006228
+3   NN  8.368   0.5013      0.4676 5.941 2065 2134     20.177  0.002765
+4   RF  4.300   0.8794      0.8713 2.602 1684 1753     48.454  0.039664
+5  SGB  5.281   0.7972      0.7835 3.660 1802 1871      2.825  0.041261
+6    K  9.699   0.5322      0.5186 7.865 2129 2162         NA  0.001829
+
+--- Case-Specific Stratification (Best Model: RF vs. Klobuchar) ---
+Case1_Jan2026 (N=863) | RF: RMSE=2.800 TECU, R2=0.9579 | Klobuchar: RMSE=10.799 TECU, R2=0.6034
+Case2_Jul2026 (N=575) | RF: RMSE=1.240 TECU, R2=0.9708 | Klobuchar: RMSE=6.256 TECU, R2=0.4512
+
+Pipeline completed successfully. All figures and CSV tables saved in: UrbanSci_Results_2026 
