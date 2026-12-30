@@ -1,17 +1,15 @@
 # ==============================================================================
 # File: urban_gnss_ambient_tec_model.R
-# Title: A TEC Prediction Model Based on Extended Ambient Awareness for Urban
-#        GNSS Applications (MDPI Urban Science)
+# Title: An Ionospheric VTEC Nowcasting and Short-Term Forecasting Framework
+#        Based on Extended Ambient Awareness for Resilient GNSS Applications
 # Authors: Renato Filjar, Lucija Žužić, Teodor B. Iliev, Haris Haralambous
 # ==============================================================================
 
 rm(list = ls())
 
-# Stop any active sinks or parallel connections
 while (sink.number() > 0) sink()
 closeAllConnections()
 
-# Declaration of the R libraries utilised
 library(data.table)
 library(tidyverse)
 library(lubridate)
@@ -20,7 +18,6 @@ library(DataExplorer)
 library(fitdistrplus)
 library(caret)
 library(glmnet)
-library(relaimpo)
 library(ranger)
 library(gbm)
 library(nnet)
@@ -28,11 +25,11 @@ library(gridExtra)
 library(sf)
 library(ggspatial)
 library(prettymapr)
+library(zoo)
 
 oldw <- getOption("warn")
 options(warn = -1)
 
-# Helper function to locate current script directory
 getCurrentFileLocation <- function() {
   this_file <- commandArgs() %>%
     tibble::enframe(name = NULL) %>%
@@ -51,20 +48,19 @@ getCurrentFileLocation <- function() {
 
 setwd(getCurrentFileLocation())
 
-out_dir <- "UrbanSci_Results_2026"
+out_dir <- "UrbanSci_Results_2026_Revised"
 dir.create(out_dir, showWarnings = FALSE)
 dir.create(file.path(out_dir, "Klobuchar"), showWarnings = FALSE)
 
-model_abbreviations <- c("LM", "KNN", "NN", "RF", "SGB")
-model_names         <- c("lm", "knn", "nnet", "ranger", "gbm")
+model_abbreviations <- c("LT_Clim", "LM", "LM_Ridge", "KNN", "NN", "RF", "SGB")
 
 for (m in model_abbreviations) {
   dir.create(file.path(out_dir, m), showWarnings = FALSE)
 }
 
-sink(file.path(out_dir, "analysis_output_2026.txt"), split = TRUE)
+sink(file.path(out_dir, "analysis_output_2026_revised.txt"), split = TRUE)
 cat("====================================================================\n")
-cat(" URBAN GNSS AMBIENT-AWARENESS TEC MODELLING PIPELINE (2026 CAMPAIGN)\n")
+cat(" REVISED LEAK-FREE AMBIENT-AWARENESS VTEC NOWCAST/FORECAST PIPELINE \n")
 cat("====================================================================\n\n")
 
 # ==============================================================================
@@ -72,11 +68,11 @@ cat("====================================================================\n\n")
 # ==============================================================================
 
 stations_local <- data.frame(
-  place = c("IGS Nanoose Bay (NANO)", "INTERMAGNET Victoria (VIC) / SID JPO"),
-  lon   = c(-124.086, -124.681), # Note: VIC observatory is ~ -123.42, JPO/metadata at -124.681
-  lat   = c(49.295, 49.937),
-  nudge_x = c(0.25, -0.25),
-  nudge_y = c(-0.08, 0.08)
+  place   = c("IGS Nanoose Bay (NANO)", "INTERMAGNET Victoria (VIC)", "SID Monitor (JPO)"),
+  lon     = c(-124.086, -123.415, -124.681),
+  lat     = c(49.295, 48.520, 49.937),
+  nudge_x = c(0.32, 0.30, -0.30),
+  nudge_y = c(-0.06, 0.08, 0.08)
 )
 
 vlf_meta <- data.frame(
@@ -97,13 +93,13 @@ tryCatch({
       aes(label = place),
       nudge_x = stations_local$nudge_x,
       nudge_y = stations_local$nudge_y,
-      fontface = "bold", color = "black", size = 3.5
+      fontface = "bold", color = "black", size = 3.3
     ) +
-    coord_sf(xlim = c(-126.0, -122.5), ylim = c(48.3, 50.6), crs = 4326, datum = 4326) +
+    coord_sf(xlim = c(-126.0, -122.0), ylim = c(48.1, 50.6), crs = 4326, datum = 4326) +
     theme_minimal() +
     labs(
-      title = "GNSS, Geomagnetic, and SID Observing Network (BC, Canada) | © OpenStreetMap",
-      x = "Longitude [°E]", y = "Latitude [°N]"
+      title = "GNSS, Geomagnetic, and SID Observing Network (BC, Canada) | (c) OpenStreetMap",
+      x = "Longitude [deg E]", y = "Latitude [deg N]"
     )
   ggsave(
     filename = file.path(out_dir, "Observing_stations_map_BC.pdf"),
@@ -114,18 +110,17 @@ tryCatch({
 })
 
 # ==============================================================================
-# 2. READ RINEX NAVIGATION FILES (.26n) FOR KLOBUCHAR ALPHA AND BETA COEFFICIENTS
+# 2. READ RINEX NAVIGATION FILES (.26n) & VERIFY IS-GPS-200N VS COSINE KLOBUCHAR
 # ==============================================================================
 
-parse_rinex_nav_26n <- function(doys = c(19, 20, 21, 184, 185, 186)) {
-  res_list <- lapply(doys, function(doy) {
-    fname <- sprintf("brdc%03d0.26n", doy)
-    if (!file.exists(fname)) return(NULL)
-    lines <- readLines(fname, n = 40, warn = FALSE)
+parse_rinex_nav_all <- function() {
+  nav_files <- sort(list.files(pattern = "^brdc[0-9]{3}0\\.[0-9]{2}n$", full.names = TRUE))
+  if (length(nav_files) == 0) stop("No brdcDDD0.YYn navigation files found!")
+  res_list <- lapply(nav_files, function(fname) {
+    doy <- as.integer(substr(basename(fname), 5, 7))
+    lines <- readLines(fname, n = 50, warn = FALSE)
     a_line <- grep("ION ALPHA", lines, value = TRUE)
     b_line <- grep("ION BETA",  lines, value = TRUE)
-    
-    # Fallback to fixed lines 4 and 5 if RINEX labels vary
     if (length(a_line) == 0) a_line <- lines[4]
     if (length(b_line) == 0) b_line <- lines[5]
     
@@ -133,15 +128,12 @@ parse_rinex_nav_26n <- function(doys = c(19, 20, 21, 184, 185, 186)) {
       s <- sub("ION ALPHA.*$", "", s)
       s <- sub("ION BETA.*$",  "", s)
       s <- gsub("D", "E", s)
-      # Insert space before +/- signs in packed scientific notation if needed
       s <- gsub("([0-9])([+-][0-9]{2})", "\\1E\\2", gsub("E([+-])", "E\\1", s))
       vals <- as.numeric(unlist(regmatches(s, gregexpr("[+-]?[0-9]*\\.?[0-9]+([eE][+-]?[0-9]+)?", s))))
       vals[1:4]
     }
-    
     alphas <- clean_nums(a_line[1])
     betas  <- clean_nums(b_line[1])
-    
     data.frame(
       DOY = doy,
       A1 = alphas[1], A2 = alphas[2], A3 = alphas[3], A4 = alphas[4],
@@ -153,133 +145,159 @@ parse_rinex_nav_26n <- function(doys = c(19, 20, 21, 184, 185, 186)) {
   return(res_df)
 }
 
-klobuchar_coeff <- parse_rinex_nav_26n()
-cat("\n--- Extracted Klobuchar Coefficients (RINEX .26n) ---\n")
+klobuchar_coeff <- parse_rinex_nav_all()
+cat("\n--- Extracted Broadcast Klobuchar Coefficients ---\n")
 print(klobuchar_coeff)
 
-# Function to compute Klobuchar VTEC at Nanoose Bay (lat = 49.295, lon = -124.086)
-compute_klobuchar_vtec <- function(df_epochs, klob_df, lat_deg = 49.295, lon_deg = -124.086) {
+# 2A. Official IS-GPS-200N Klobuchar Formulation (semi-circles + 4th-order polynomial)
+compute_klobuchar_is_gps_200n <- function(df_epochs, klob_df,
+                                          lat_deg = 49.295, lon_deg = -124.086,
+                                          elev_deg = 90.0, azim_deg = 0.0) {
   c_light <- 2.99792458E+08
-  RE      <- 6.378E+06
-  h       <- 350E+03
-  fip     <- 78.3 * pi / 180
-  lop     <- 291.0 * pi / 180
-  E       <- 90.0 * pi / 180 # Zenith angle = 0 for vertical TEC (VTEC)
-  A       <- 0.0 * pi / 180
-  fiu     <- lat_deg * pi / 180
-  lou     <- lon_deg * pi / 180
+  f_L1    <- 1575.42E+06
   
-  fi  <- pi / 2 - E - asin(RE * cos(E) / (RE + h))
-  fiI <- asin(sin(fiu) * cos(fi) + cos(fiu) * sin(fi) * cos(A))
-  loI <- lou + (fi * sin(A) / cos(fiI))
-  fim <- asin(sin(fiI) * sin(fip) + cos(fiI) * cos(fip) * cos(loI - lop))
+  # Semi-circles (1 sc = 180 deg)
+  phi_u <- lat_deg / 180.0
+  lam_u <- lon_deg / 180.0
+  E_sc  <- elev_deg / 180.0
+  A_rad <- azim_deg * pi / 180.0
   
-  df_merged <- df_epochs %>%
-    left_join(klob_df, by = "DOY")
+  # Earth-centred angle psi (semi-circles) per IS-GPS-200N
+  psi <- (0.0137 / (E_sc + 0.11)) - 0.022
   
+  # Sub-ionospheric latitude phi_i (semi-circles), clamped to [-0.416, +0.416]
+  phi_i <- phi_u + psi * cos(A_rad)
+  phi_i <- pmin(0.416, pmax(-0.416, phi_i))
+  
+  # Sub-ionospheric longitude lam_i (semi-circles)
+  lam_i <- lam_u + (psi * sin(A_rad)) / cos(phi_i * pi)
+  
+  # Geomagnetic latitude phi_m (semi-circles) per IS-GPS-200N
+  phi_m <- phi_i + 0.064 * cos((lam_i - 1.617) * pi)
+  
+  df_merged <- df_epochs %>% left_join(klob_df, by = "DOY")
   ut_sec <- hour(df_merged$datetime) * 3600 + minute(df_merged$datetime) * 60 + second(df_merged$datetime)
   
-  AI <- df_merged$A1 + df_merged$A2 * (fim / pi) + df_merged$A3 * ((fim / pi)^2) + df_merged$A4 * ((fim / pi)^3)
-  AI <- ifelse(AI < 0, 0, AI)
+  t_local <- (43200.0 * lam_i + ut_sec) %% 86400.0
   
-  PI <- df_merged$B1 + df_merged$B2 * (fim / pi) + df_merged$B3 * ((fim / pi)^2) + df_merged$B4 * ((fim / pi)^3)
-  PI <- ifelse(PI < 72000, 72000, PI)
+  AMP <- df_merged$A1 + df_merged$A2 * phi_m + df_merged$A3 * (phi_m^2) + df_merged$A4 * (phi_m^3)
+  AMP <- ifelse(AMP < 0, 0, AMP)
   
+  PER <- df_merged$B1 + df_merged$B2 * phi_m + df_merged$B3 * (phi_m^2) + df_merged$B4 * (phi_m^3)
+  PER <- ifelse(PER < 72000, 72000, PER)
+  
+  x <- 2.0 * pi * (t_local - 50400.0) / PER
+  
+  # Slant obliquity factor F (equals 1.000 at zenith E = 90 deg -> E_sc = 0.5)
+  F_obl <- 1.0 + 16.0 * ((0.53 - E_sc)^3)
+  
+  # 4th-order polynomial approximation per IS-GPS-200N; convert back to vertical equivalent
+  I_vert <- ifelse(
+    abs(x) < 1.57,
+    5.0E-09 + AMP * (1.0 - (x^2) / 2.0 + (x^4) / 24.0),
+    5.0E-09
+  )
+  # Note: At E = 90 deg, F_obl = 1.000432 in IS-GPS-200N polynomial; vertical delay is I_vert
+  vtec_klob <- (c_light * I_vert * (f_L1^2)) / (40.3E+16)
+  return(vtec_klob)
+}
+
+# 2B. Legacy Spherical-Pole Analytical Cosine Klobuchar Formulation (for verification audit)
+compute_klobuchar_legacy_cosine <- function(df_epochs, klob_df, lat_deg = 49.295, lon_deg = -124.086) {
+  c_light <- 2.99792458E+08
+  fip <- 78.3 * pi / 180; lop <- 291.0 * pi / 180
+  fiI <- lat_deg * pi / 180; loI <- lon_deg * pi / 180
+  fim <- asin(sin(fiI) * sin(fip) + cos(fiI) * cos(fip) * cos(loI - lop))
+  
+  df_merged <- df_epochs %>% left_join(klob_df, by = "DOY")
+  ut_sec <- hour(df_merged$datetime) * 3600 + minute(df_merged$datetime) * 60 + second(df_merged$datetime)
+  
+  AI <- pmax(0, df_merged$A1 + df_merged$A2 * (fim / pi) + df_merged$A3 * ((fim / pi)^2) + df_merged$A4 * ((fim / pi)^3))
+  PI <- pmax(72000, df_merged$B1 + df_merged$B2 * (fim / pi) + df_merged$B3 * ((fim / pi)^2) + df_merged$B4 * ((fim / pi)^3))
   t_local <- (43200 * loI / pi + ut_sec) %% 86400
-  XI      <- 2 * pi * (t_local - 50400) / PI
-  I1      <- 5E-09 + ifelse(abs(XI) < (pi / 2), AI * cos(XI), 0)
-  
-  ktec <- c_light * I1 * (1575.42E+06)^2 / (40.3E+16)
-  return(ktec)
+  XI <- 2 * pi * (t_local - 50400) / PI
+  I1 <- 5E-09 + ifelse(abs(XI) < (pi / 2), AI * cos(XI), 0)
+  return(c_light * I1 * (1575.42E+06)^2 / (40.3E+16))
 }
 
 # ==============================================================================
-# 3. PARSE TARGET DATA: GPS VTEC FROM GOPI SEEMALA .Cmn FILES (EVERY 30s -> 5m)
+# 3. PARSE GPS VTEC (.Cmn) + MULTI-GEOMETRY IPP KLOBUCHAR VERIFICATION
 # ==============================================================================
 
-parse_cmn_files <- function() {
+assign_case_label <- function(doy_vec) {
+  ifelse(doy_vec %in% c(19, 20, 21), "Case1_Jan2026",
+         ifelse(doy_vec %in% c(184, 185, 186), "Case2_Jul2026", "Case3_Control"))
+}
+
+parse_cmn_files <- function(klob_df) {
   cmn_files <- sort(list.files(pattern = "^nano.*\\.Cmn$", full.names = TRUE))
   if (length(cmn_files) == 0) stop("No nano*.Cmn files found in working directory!")
   
   all_cmn <- lapply(cmn_files, function(f) {
     lines <- readLines(f, warn = FALSE)
-    # Locate header line containing JDate / Time / Vtec or skip metadata lines
     hdr_idx <- grep("Vtec", lines, ignore.case = TRUE)
     if (length(hdr_idx) > 0) {
       skip_n <- hdr_idx[length(hdr_idx)]
       hdr_tokens <- unlist(strsplit(trimws(lines[skip_n]), "\\s+"))
       dt <- fread(f, skip = skip_n, header = FALSE, fill = TRUE)
-      if (ncol(dt) == length(hdr_tokens)) {
-        setnames(dt, hdr_tokens)
-      }
+      if (ncol(dt) == length(hdr_tokens)) setnames(dt, hdr_tokens)
     } else {
       dt <- fread(f, skip = 5, header = FALSE, fill = TRUE)
     }
     
-    # Extract date from filename: nano019-2026-01-19.Cmn
     date_str <- regmatches(basename(f), regexpr("[0-9]{4}-[0-9]{2}-[0-9]{2}", basename(f)))
     base_date <- as.POSIXct(paste0(date_str, " 00:00:00"), tz = "UTC")
     
-    # Identify Time (UT hours) and Vtec columns robustly
     col_names_low <- tolower(names(dt))
-    time_col <- which(col_names_low %in% c("time", "ut", "v2"))[1]
-    if (is.na(time_col)) time_col <- 2
-    vtec_col <- which(col_names_low %in% c("vtec", "tec", "v8", "v9", "v10"))[1]
-    if (is.na(vtec_col)) vtec_col <- ncol(dt) - 1
+    time_col <- which(col_names_low %in% c("time", "ut", "v2"))[1]; if (is.na(time_col)) time_col <- 2
+    vtec_col <- which(col_names_low %in% c("vtec", "tec", "v8", "v9", "v10"))[1]; if (is.na(vtec_col)) vtec_col <- ncol(dt) - 1
     elev_col <- which(col_names_low %in% c("ele", "elev", "el", "v5"))[1]
+    azim_col <- which(col_names_low %in% c("azi", "az", "azim", "v4"))[1]
     
-    ut_val <- as.numeric(dt[[time_col]])
+    ut_val   <- as.numeric(dt[[time_col]])
     vtec_val <- as.numeric(dt[[vtec_col]])
+    elev_val <- if (!is.na(elev_col)) as.numeric(dt[[elev_col]]) else rep(90.0, nrow(dt))
+    azim_val <- if (!is.na(azim_col)) as.numeric(dt[[azim_col]]) else rep(0.0, nrow(dt))
     
-    # Filter low-elevation multipath if elevation column exists (Ele >= 20 deg)
-    if (!is.na(elev_col)) {
-      elev_val <- as.numeric(dt[[elev_col]])
-      keep <- !is.na(ut_val) & !is.na(vtec_val) & !is.na(elev_val) & elev_val >= 20 & vtec_val > 0 & vtec_val < 200
-    } else {
-      keep <- !is.na(ut_val) & !is.na(vtec_val) & vtec_val > 0 & vtec_val < 200
-    }
-    
+    keep <- !is.na(ut_val) & !is.na(vtec_val) & !is.na(elev_val) & elev_val >= 20 & vtec_val > 0 & vtec_val < 200
     if (!any(keep)) return(NULL)
+    
     ut_kept <- ut_val[keep]
+    ut_sec  <- if (max(ut_kept, na.rm = TRUE) <= 24.5) round(ut_kept * 3600) else round(ut_kept)
+    ts_30s  <- base_date + ut_sec
     
-    # Handle UT in fractional hours [0, 24] or seconds [0, 86400]
-    ut_sec <- if (max(ut_kept, na.rm = TRUE) <= 24.5) {
-      round(ut_kept * 3600)
-    } else {
-      round(ut_kept)
-    }
-    
-    data.table(
-      datetime_30s = base_date + ut_sec,
-      Vtec = vtec_val[keep]
+    sub_dt <- data.table(
+      datetime_30s = ts_30s,
+      DOY          = yday(ts_30s),
+      Vtec         = vtec_val[keep],
+      Elev         = elev_val[keep],
+      Azim         = ifelse(is.na(azim_val[keep]), 0.0, azim_val[keep])
     )
-    
-    data.table(
-      datetime_30s = base_date + ut_sec,
-      Vtec = vtec_val[keep]
-    )
+    # Compute satellite-geometry IPP Klobuchar VTEC for each ray path
+    sub_dt[, Klob_IPP := compute_klobuchar_is_gps_200n(
+      data.frame(datetime = datetime_30s, DOY = DOY),
+      klob_df, elev_deg = Elev, azim_deg = Azim
+    )]
+    return(sub_dt)
   })
   
   dt_raw <- rbindlist(all_cmn)
-  # Aggregate across visible PRNs to 5-minute intervals
-  dt_5m <- dt_raw[, .(datetime = floor_date(datetime_30s, "5 minutes"), Vtec = Vtec)][
-    , .(TEC = median(Vtec, na.rm = TRUE)), by = datetime
+  dt_5m <- dt_raw[, .(datetime = floor_date(datetime_30s, "5 minutes"), Vtec, Klob_IPP)][
+    , .(TEC = median(Vtec, na.rm = TRUE),
+        Klobuchar_IPP_TEC = median(Klob_IPP, na.rm = TRUE),
+        n_rays = .N),
+    by = datetime
   ][order(datetime)]
   
-  # Compute Case ID and Rate of Change (ROC = delta_Vtec) within each storm case
-  dt_5m[, DOY := yday(datetime)]
-  dt_5m[, Case := ifelse(DOY %in% c(19, 20, 21), "Case1_Jan2026", "Case2_Jul2026")]
-  dt_5m[, dTEC := TEC - shift(TEC, n = 1, type = "lag"), by = Case]
-  
+  dt_5m[, DOY  := yday(datetime)]
+  dt_5m[, Case := assign_case_label(DOY)]
   return(as.data.frame(dt_5m))
 }
 
-tec_5m <- parse_cmn_files()
-cat("\n--- Parsed 5-min Target GPS VTEC Summary (Nanoose Bay) ---\n")
-print(summary(tec_5m))
+tec_5m <- parse_cmn_files(klobuchar_coeff)
 
 # ==============================================================================
-# 4. PARSE GEOMAGNETIC FIELD OBSERVATIONS (INTERMAGNET VICTORIA: vic*.txt)
+# 4. PARSE GEOMAGNETIC OBSERVATIONS (INTERMAGNET VICTORIA) - NO PRE-SPLIT IMPUTE
 # ==============================================================================
 
 parse_vic_geomag <- function() {
@@ -288,22 +306,16 @@ parse_vic_geomag <- function() {
   
   geom_list <- lapply(vic_files, function(f) {
     lines <- readLines(f, warn = FALSE)
-    # IAGA-2002 format starts data after a line beginning with 'DATE'
     hdr_idx <- grep("^\\s*DATE\\s+TIME", lines, ignore.case = TRUE)
     if (length(hdr_idx) > 0) {
       dt <- fread(f, skip = hdr_idx[1], header = FALSE, fill = TRUE)
-      # Standard IAGA-2002 columns: DATE, TIME, DOY, X, Y, Z, F
       dt_clean <- data.table(
         datetime_1m = ymd_hms(paste(dt[[1]], substr(dt[[2]], 1, 8)), tz = "UTC"),
-        Bx = as.numeric(dt[[4]]),
-        By = as.numeric(dt[[5]]),
-        Bz = as.numeric(dt[[6]])
+        Bx = as.numeric(dt[[4]]), By = as.numeric(dt[[5]]), Bz = as.numeric(dt[[6]])
       )
     } else {
-      # Generic whitespace/CSV table fallback
       non_comment <- grep("^[^#|%]", lines)
       dt <- fread(text = lines[non_comment], fill = TRUE)
-      # Detect date + time vs combined timestamp
       if (is.character(dt[[1]]) && is.character(dt[[2]]) && grepl(":", dt[[2]][1])) {
         ts <- parse_date_time(paste(dt[[1]], dt[[2]]), orders = c("Ymd HMS", "dmY HMS", "Y-m-d H:M:S"), tz = "UTC")
         bx_idx <- ifelse(ncol(dt) >= 6, 4, 3)
@@ -313,50 +325,44 @@ parse_vic_geomag <- function() {
       }
       dt_clean <- data.table(
         datetime_1m = ts,
-        Bx = as.numeric(dt[[bx_idx]]),
-        By = as.numeric(dt[[bx_idx + 1]]),
-        Bz = as.numeric(dt[[bx_idx + 2]])
+        Bx = as.numeric(dt[[bx_idx]]), By = as.numeric(dt[[bx_idx + 1]]), Bz = as.numeric(dt[[bx_idx + 2]])
       )
     }
-    # Filter INTERMAGNET missing-value flags (88888 / 99999)
     dt_clean[abs(Bx) >= 88888 | abs(By) >= 88888 | abs(Bz) >= 88888, c("Bx", "By", "Bz") := NA]
     na.omit(dt_clean)
   })
   
   dt_all <- rbindlist(geom_list)[order(datetime_1m)]
   dt_5m <- dt_all[, .(datetime = floor_date(datetime_1m, "5 minutes"), Bx, By, Bz)][
-    , .(Bx = mean(Bx, na.rm = TRUE),
-        By = mean(By, na.rm = TRUE),
-        Bz = mean(Bz, na.rm = TRUE)),
+    , .(Bx = mean(Bx, na.rm = TRUE), By = mean(By, na.rm = TRUE), Bz = mean(Bz, na.rm = TRUE)),
     by = datetime
   ][order(datetime)]
   
   dt_5m[, DOY := yday(datetime)]
-  dt_5m[, Case := ifelse(DOY < 100, "Case1_Jan2026", "Case2_Jul2026")]
+  dt_5m[, Case := assign_case_label(DOY)]
+  # Strictly causal 5-min backward difference (checks exact 300s lag so gaps do not create false derivatives)
+  dt_5m[, dt_sec := as.numeric(difftime(datetime, shift(datetime, 1, type = "lag"), units = "secs")), by = Case]
   dt_5m[, `:=`(
-    dBx = Bx - shift(Bx, 1, type = "lag"),
-    dBy = By - shift(By, 1, type = "lag"),
-    dBz = Bz - shift(Bz, 1, type = "lag")
+    dBx = ifelse(dt_sec == 300, Bx - shift(Bx, 1, type = "lag"), NA_real_),
+    dBy = ifelse(dt_sec == 300, By - shift(By, 1, type = "lag"), NA_real_),
+    dBz = ifelse(dt_sec == 300, Bz - shift(Bz, 1, type = "lag"), NA_real_)
   ), by = Case]
-  
+  dt_5m[, dt_sec := NULL]
   return(as.data.frame(dt_5m))
 }
 
 geom_5m <- parse_vic_geomag()
-cat("\n--- Parsed 5-min Geomagnetic Components Summary (Victoria, BC) ---\n")
-print(summary(geom_5m))
 
 # ==============================================================================
-# 5. PARSE SUDDEN IONOSPHERIC DISTURBANCE (SID) VLF OBSERVATIONS (JPO_0306_*)
+# 5. PARSE VLF SID OBSERVATIONS (JPO) - NO GLOBAL SCALING PRIOR TO SPLITTING!
 # ==============================================================================
 
-parse_sid_jpo <- function(vlf_meta_df) {
+parse_sid_jpo_leakfree <- function() {
   sid_files <- sort(list.files(pattern = "^JPO_0306_.*\\.txt$", full.names = TRUE))
   if (length(sid_files) == 0) stop("No JPO_0306_*.txt SID files found!")
   
   sid_list <- lapply(sid_files, function(f) {
     bname <- basename(f)
-    # Extract station callsign (NAA, NLK, NML, NPM, NWC)
     callsign <- sub("^JPO_0306_([A-Z0-9]+)_.*$", "\\1", bname)
     file_date <- regmatches(bname, regexpr("[0-9]{4}-[0-9]{2}-[0-9]{2}", bname))
     
@@ -364,420 +370,787 @@ parse_sid_jpo <- function(vlf_meta_df) {
     data_lines <- lines[!grepl("^\\s*[#%]", lines) & nzchar(trimws(lines))]
     if (length(data_lines) == 0) return(NULL)
     
-    # SuperSID / JPO format can be comma-separated or whitespace-separated:
-    # Either (UTC_DateTime, Signal) or (Date, Time, Azimuth, Signal)
-    sep_char <- ifelse(grepl(",", data_lines[1]), ",", " ")
     dt <- fread(text = data_lines, header = FALSE, fill = TRUE)
-    
-    # Drop optional text header row if first row has letters in signal column
-    if (any(grepl("[A-Za-z]", as.character(dt[1, ncol(dt), with = FALSE])))) {
-      dt <- dt[-1]
-    }
+    if (any(grepl("[A-Za-z]", as.character(dt[1, ncol(dt), with = FALSE])))) dt <- dt[-1]
     
     if (ncol(dt) == 2) {
       ts <- ymd_hms(dt[[1]], tz = "UTC", quiet = TRUE)
-      if (all(is.na(ts))) {
-        # Seconds or HH:MM:SS relative to file_date
-        ts <- ymd_hms(paste(file_date, dt[[1]]), tz = "UTC", quiet = TRUE)
-      }
+      if (all(is.na(ts))) ts <- ymd_hms(paste(file_date, dt[[1]]), tz = "UTC", quiet = TRUE)
       sig <- as.numeric(dt[[2]])
     } else if (ncol(dt) >= 3) {
-      # Try combining col 1 and col 2 as date + time, signal in last column
       ts <- ymd_hms(paste(dt[[1]], dt[[2]]), tz = "UTC", quiet = TRUE)
-      if (all(is.na(ts))) {
-        ts <- ymd_hms(dt[[1]], tz = "UTC", quiet = TRUE)
-      }
+      if (all(is.na(ts))) ts <- ymd_hms(dt[[1]], tz = "UTC", quiet = TRUE)
       sig <- as.numeric(dt[[ncol(dt)]])
     } else {
       return(NULL)
     }
-    
-    az_val <- vlf_meta_df$azimuth_deg[vlf_meta_df$callsign == callsign]
-    if (length(az_val) == 0) az_val <- NA_real_
-    
-    data.table(
-      datetime_raw = ts,
-      station      = callsign,
-      azimuth      = az_val,
-      signal       = sig
-    )[!is.na(datetime_raw) & !is.na(signal)]
+    data.table(datetime_raw = ts, station = callsign, signal = sig)[!is.na(datetime_raw) & !is.na(signal)]
   })
   
   dt_sid <- rbindlist(sid_list)
-  # Resample/aggregate every 5 minutes per VLF station
-  dt_5m <- dt_sid[, .(datetime = floor_date(datetime_raw, "5 minutes"), station, azimuth, signal)][
-    , .(signal = mean(signal, na.rm = TRUE), azimuth = first(azimuth)),
+  dt_5m <- dt_sid[, .(datetime = floor_date(datetime_raw, "5 minutes"), station, signal)][
+    , .(signal = mean(signal, na.rm = TRUE)),
     by = .(station, datetime)
   ][order(station, datetime)]
   
   dt_5m[, DOY := yday(datetime)]
-  dt_5m[, Case := ifelse(DOY < 100, "Case1_Jan2026", "Case2_Jul2026")]
-  dt_5m[, dSignal := signal - shift(signal, 1, type = "lag"), by = .(station, Case)]
+  dt_5m[, Case := assign_case_label(DOY)]
+  dt_5m[, dt_sec := as.numeric(difftime(datetime, shift(datetime, 1, type = "lag"), units = "secs")), by = .(station, Case)]
+  dt_5m[, dSignal := ifelse(dt_sec == 300, signal - shift(signal, 1, type = "lag"), NA_real_), by = .(station, Case)]
   
-  # Pivot wider so each VLF link provides Signal, ROC (delta), and Azimuth-weighted directional projections
   dt_wide <- dcast(dt_5m, datetime + Case ~ station, value.var = c("signal", "dSignal"))
-  
-  # Add directional ambient-awareness composite features using known VLF azimuths to JPO:
-  # Azimuthal East-West (sin(Az)) and North-South (cos(Az)) VLF perturbation vectors
-  az_map <- setNames(vlf_meta_df$azimuth_deg * pi / 180, vlf_meta_df$callsign)
-  sig_cols  <- intersect(paste0("signal_", vlf_meta_df$callsign), names(dt_wide))
-  dsig_cols <- intersect(paste0("dSignal_", vlf_meta_df$callsign), names(dt_wide))
-  
-  # Standardise station signals for directional azimuth vector synthesis
-  ew_num <- 0; ns_num <- 0
-  for (st in vlf_meta_df$callsign) {
-    sc <- paste0("dSignal_", st)
-    if (sc %in% names(dt_wide)) {
-      s_scaled <- as.numeric(scale(dt_wide[[sc]]))
-      s_scaled[is.na(s_scaled)] <- 0
-      ew_num <- ew_num + s_scaled * sin(az_map[[st]])
-      ns_num <- ns_num + s_scaled * cos(az_map[[st]])
-    }
-  }
-  dt_wide[, SID_Az_EW := ew_num / length(dsig_cols)]
-  dt_wide[, SID_Az_NS := ns_num / length(dsig_cols)]
-  
   return(as.data.frame(dt_wide))
 }
 
-sid_5m <- parse_sid_jpo(vlf_meta)
-cat("\n--- Parsed 5-min SID VLF Observations Summary (JPO Station) ---\n")
-print(summary(sid_5m))
+sid_5m <- parse_sid_jpo_leakfree()
+
+# Helper function to compute directional SID azimuth features ONLY using training-set mean & SD
+append_directional_sid_features <- function(train_df, eval_df, vlf_meta_df) {
+  az_map <- setNames(vlf_meta_df$azimuth_deg * pi / 180, vlf_meta_df$callsign)
+  dsig_cols <- intersect(paste0("dSignal_", vlf_meta_df$callsign), names(train_df))
+  
+  ew_tr <- rep(0, nrow(train_df)); ns_tr <- rep(0, nrow(train_df))
+  ew_ev <- rep(0, nrow(eval_df));  ns_ev <- rep(0, nrow(eval_df))
+  
+  for (st in vlf_meta_df$callsign) {
+    sc <- paste0("dSignal_", st)
+    if (sc %in% dsig_cols) {
+      mu_tr <- mean(train_df[[sc]], na.rm = TRUE)
+      sd_tr <- sd(train_df[[sc]], na.rm = TRUE)
+      if (is.na(sd_tr) || sd_tr == 0) sd_tr <- 1.0
+      
+      z_tr <- (train_df[[sc]] - mu_tr) / sd_tr
+      z_ev <- (eval_df[[sc]]  - mu_tr) / sd_tr
+      
+      ew_tr <- ew_tr + z_tr * sin(az_map[[st]])
+      ns_tr <- ns_tr + z_tr * cos(az_map[[st]])
+      ew_ev <- ew_ev + z_ev * sin(az_map[[st]])
+      ns_ev <- ns_ev + z_ev * cos(az_map[[st]])
+    }
+  }
+  train_df$SID_Az_EW <- ew_tr / max(1, length(dsig_cols))
+  train_df$SID_Az_NS <- ns_tr / max(1, length(dsig_cols))
+  eval_df$SID_Az_EW  <- ew_ev / max(1, length(dsig_cols))
+  eval_df$SID_Az_NS  <- ns_ev / max(1, length(dsig_cols))
+  return(list(train = train_df, eval = eval_df))
+}
 
 # ==============================================================================
-# 6. MERGE MULTI-SENSOR AMBIENT DATASET AT 5-MINUTE RESOLUTION + KLOBUCHAR
+# 6. MISSING-DATA AUDIT, IMPUTATION SENSITIVITY & KLOBUCHAR VERIFICATION
 # ==============================================================================
 
-# Merge TEC, Geomagnetic, and SID datasets on 5-minute UTC grid
-envi_full <- tec_5m %>%
+envi_raw <- tec_5m %>%
   left_join(geom_5m %>% dplyr::select(-DOY, -Case), by = "datetime") %>%
   left_join(sid_5m  %>% dplyr::select(-Case),       by = "datetime") %>%
   arrange(datetime)
 
-# If vic*.txt or SID covers a subset of days in a 3-day storm window, carry/interpolate short gaps
-# only within the same Case, then drop incomplete boundary epochs
-envi_full <- envi_full %>%
-  group_by(Case) %>%
-  mutate(across(where(is.numeric), ~ zoo::na.approx(.x, maxgap = 12, na.rm = FALSE))) %>%
-  ungroup()
+# Add Local-Time and Seasonal Harmonic Features (for diurnal climatology baseline & ablation)
+ut_hours <- hour(envi_raw$datetime) + minute(envi_raw$datetime) / 60.0
+lt_hours <- (ut_hours + (-124.086 / 15.0)) %% 24.0
+envi_raw$LT_sin  <- sin(2 * pi * lt_hours / 24.0)
+envi_raw$LT_cos  <- cos(2 * pi * lt_hours / 24.0)
+envi_raw$DOY_sin <- sin(2 * pi * envi_raw$DOY / 365.25)
+envi_raw$DOY_cos <- cos(2 * pi * envi_raw$DOY / 365.25)
 
-# Compute Klobuchar VTEC for all synchronised epochs
-envi_full$Klobuchar_TEC <- compute_klobuchar_vtec(envi_full, klobuchar_coeff)
+# Official IS-GPS-200N vs Legacy Cosine Klobuchar comparison
+envi_raw$Klobuchar_TEC        <- compute_klobuchar_is_gps_200n(envi_raw, klobuchar_coeff)
+envi_raw$Klobuchar_Cosine_TEC <- compute_klobuchar_legacy_cosine(envi_raw, klobuchar_coeff)
 
-# Retain complete synchronised 5-minute observations
-predictor_candidates <- c(
+klob_diff_is_vs_cos <- envi_raw$Klobuchar_TEC - envi_raw$Klobuchar_Cosine_TEC
+klob_diff_zen_vs_ipp <- envi_raw$Klobuchar_TEC - envi_raw$Klobuchar_IPP_TEC
+
+cat("\n--- KLOBUCHAR IMPLEMENTATION VERIFICATION (IS-GPS-200N vs. Legacy Cosine & IPP) ---\n")
+cat(sprintf("IS-GPS-200N vs. Legacy Spherical-Cosine: RMSE = %.4f TECU | MAE = %.4f TECU | MaxAbs = %.4f TECU\n",
+            sqrt(mean(klob_diff_is_vs_cos^2, na.rm = TRUE)),
+            mean(abs(klob_diff_is_vs_cos), na.rm = TRUE),
+            max(abs(klob_diff_is_vs_cos), na.rm = TRUE)))
+cat(sprintf("IS-GPS-200N Zenith vs. Multi-Ray IPP Median: RMSE = %.4f TECU | MAE = %.4f TECU | MaxAbs = %.4f TECU\n",
+            sqrt(mean(klob_diff_zen_vs_ipp^2, na.rm = TRUE)),
+            mean(abs(klob_diff_zen_vs_ipp), na.rm = TRUE),
+            max(abs(klob_diff_zen_vs_ipp), na.rm = TRUE)))
+
+base_sensor_cols <- c(
   "Bx", "By", "Bz", "dBx", "dBy", "dBz",
-  grep("^signal_",  names(envi_full), value = TRUE),
-  grep("^dSignal_", names(envi_full), value = TRUE),
-  "SID_Az_EW", "SID_Az_NS"
+  grep("^signal_",  names(envi_raw), value = TRUE),
+  grep("^dSignal_", names(envi_raw), value = TRUE)
 )
-# Keep columns with < 30% missing data across merged window, then omit remaining NAs
-valid_preds <- predictor_candidates[colMeans(is.na(envi_full[, predictor_candidates, drop = FALSE])) < 0.30]
+valid_base_preds <- base_sensor_cols[colMeans(is.na(envi_raw[, base_sensor_cols, drop = FALSE])) < 0.35]
 
-analysis_cols <- c("datetime", "DOY", "Case", "TEC", "Klobuchar_TEC", valid_preds)
-envi_clean <- na.omit(envi_full[, analysis_cols])
+# Report Missing-Data Proportions and Contiguous Gap Lengths BEFORE any filtering/imputation
+cat("\n--- PRE-PARTITION MISSING-DATA AUDIT (RAW SYNCHRONISED 5-MIN GRID) ---\n")
+missing_audit <- data.frame(
+  Variable = c("TEC", valid_base_preds),
+  Missing_Count = sapply(c("TEC", valid_base_preds), function(cl) sum(is.na(envi_raw[[cl]]))),
+  Missing_Pct   = round(100 * sapply(c("TEC", valid_base_preds), function(cl) mean(is.na(envi_raw[[cl]]))), 2),
+  Max_Gap_Epochs = sapply(c("TEC", valid_base_preds), function(cl) {
+    r <- rle(is.na(envi_raw[[cl]]))
+    if (!any(r$values)) 0L else max(r$lengths[r$values])
+  })
+)
+print(missing_audit)
+write.csv(missing_audit, file.path(out_dir, "Missing_Data_Audit_2026.csv"), row.names = FALSE)
 
-cat(sprintf("\nSynchronised 5-minute multi-sensor dataset size: N = %d epochs\n", nrow(envi_clean)))
-cat("Unique TEC values =", length(unique(envi_clean$TEC)), "\n")
-cat("SD =", sd(envi_clean$TEC), "\n")
-cat("Included Predictors:\n")
-print(valid_preds)
-print(summary(envi_clean))
+# Primary Dataset: Strictly Complete Cases (ZERO interpolation across epochs!)
+keep_cols <- c("datetime", "DOY", "Case", "TEC", "Klobuchar_TEC", "Klobuchar_IPP_TEC",
+               "LT_sin", "LT_cos", "DOY_sin", "DOY_cos", valid_base_preds)
+envi_clean <- na.omit(envi_raw[, keep_cols])
 
-write.csv(envi_clean, file.path(out_dir, "Synchronised_5min_Dataset_2026.csv"), row.names = FALSE)
+# Also prepare Causal LOCF (past-only forward fill, maxgap = 6) dataset for imputation sensitivity check
+envi_causal_locf <- envi_raw[, keep_cols] %>%
+  group_by(Case) %>%
+  mutate(across(all_of(valid_base_preds), ~ zoo::na.locf(.x, maxgap = 6, na.rm = FALSE))) %>%
+  ungroup() %>%
+  na.omit()
+
+# Effective Independent Sample Size (Autocorrelation Audit)
+acf_obj <- acf(envi_clean$TEC, lag.max = 36, plot = FALSE)
+rho1    <- acf_obj$acf[2]
+n_total <- nrow(envi_clean)
+n_eff   <- n_total * (1 - rho1) / (1 + rho1)
+efold_lag <- which(acf_obj$acf < (1 / exp(1)))[1] - 1
+
+cat(sprintf("\nStrict Complete-Case Dataset: N_total = %d (Causal LOCF sensitivity N = %d)\n",
+            n_total, nrow(envi_causal_locf)))
+cat(sprintf("Lag-1 5-min Autocorrelation rho_1 = %.4f | Effective Sample Size N_eff = %.1f | e-folding lag = %d epochs (%d min)\n",
+            rho1, n_eff, ifelse(is.na(efold_lag), 36, efold_lag), ifelse(is.na(efold_lag), 180, efold_lag * 5)))
+cat("\nSynchronised Epoch Counts by Case and DOY:\n")
+print(table(envi_clean$Case, envi_clean$DOY))
+
+write.csv(envi_clean, file.path(out_dir, "Synchronised_5min_LeakFree_Dataset_2026.csv"), row.names = FALSE)
 
 # ==============================================================================
-# 7. EXPLORATORY STATISTICAL ANALYSIS, CORRELATION HEATMAP AND KS NORMALITY TESTS
+# 7. EXPLORATORY DIAGNOSTICS & DESIGN-MATRIX RANK / COLLINEARITY CHECK
 # ==============================================================================
 
-df_model <- envi_clean[, c("TEC", valid_preds)]
+tmp_all_az <- append_directional_sid_features(envi_clean, envi_clean, vlf_meta)$train
+full_18_preds <- c(valid_base_preds, "SID_Az_EW", "SID_Az_NS")
+X_mat <- as.matrix(tmp_all_az[, full_18_preds])
+qr_rank <- qr(scale(X_mat))$rank
+cond_num <- kappa(scale(X_mat))
 
-cat("\n--- PEARSON CORRELATION MATRIX ---\n")
-cor_mat <- cor(df_model)
-print(round(cor_mat, 3))
+cat(sprintf("\nDesign Matrix Audit: Nominal Predictors p = %d | Effective QR Rank r = %d | Condition Number kappa = %.2e\n",
+            ncol(X_mat), qr_rank, cond_num))
 
 pdf(file = file.path(out_dir, "Correlation_Heatmap_Ambient_Predictors.pdf"), width = 11, height = 9)
-plot_correlation(df_model, type = "continuous", title = "Correlation Matrix: TEC, Geomagnetic Field, SID, and ROCs")
+plot_correlation(tmp_all_az[, c("TEC", full_18_preds)], type = "continuous",
+                 title = "Correlation Matrix: VTEC, Geomagnetic Field, SID VLF, Azimuths, and ROCs")
 dev.off()
 
-cat("\n--- KOLMOGOROV-SMIRNOV NORMALITY TESTS ---\n")
-for (v in names(df_model)) {
-  ks_res <- ks.test(df_model[[v]], "pnorm", mean(df_model[[v]]), sd(df_model[[v]]))
-  cat(sprintf("Variable %-14s: D = %.4f, p-value = %.4e\n", v, ks_res$statistic, ks_res$p.value))
-}
-
-# Cullen-Frey Skewness-Kurtosis Plot for Observed TEC and Klobuchar TEC
 pdf(file = file.path(out_dir, "Cullen_Frey_Observed_TEC.pdf"), width = 7, height = 6)
 descdist(envi_clean$TEC, boot = 1000)
-mtext("Observed GPS TEC [TECU] - Nanoose Bay, BC", side = 3, line = 0)
+mtext("Observed GPS VTEC [TECU] - Nanoose Bay, BC", side = 3, line = 0)
 dev.off()
 
-# Time-series comparison plot per Storm Case (Case 1: Jan 2026, Case 2: Jul 2026)
 p_ts <- ggplot(envi_clean, aes(x = datetime)) +
-  geom_line(aes(y = TEC, color = "Observed GPS TEC"), linewidth = 0.7) +
-  geom_line(aes(y = Klobuchar_TEC, color = "Klobuchar Model TEC"), linewidth = 0.7, linetype = "dashed") +
+  geom_line(aes(y = TEC, color = "Observed GPS VTEC"), linewidth = 0.7) +
+  geom_line(aes(y = Klobuchar_TEC, color = "IS-GPS-200N Klobuchar VTEC"), linewidth = 0.7, linetype = "dashed") +
   facet_wrap(~ Case, scales = "free_x", ncol = 1) +
-  scale_color_manual(values = c("Observed GPS TEC" = "firebrick", "Klobuchar Model TEC" = "steelblue")) +
+  scale_color_manual(values = c("Observed GPS VTEC" = "firebrick", "IS-GPS-200N Klobuchar VTEC" = "steelblue")) +
   theme_bw(base_size = 12) +
   labs(
-    title = "Observed GPS VTEC vs. Standard Klobuchar Model Reconstruction (5-min Epochs)",
+    title = "Observed GPS VTEC vs. IS-GPS-200N Klobuchar Reconstruction (5-min Synchronised Epochs)",
     x = "Time [UTC]", y = "Vertical TEC [TECU]", color = "Series"
   )
 ggsave(file.path(out_dir, "TEC_Klobuchar_TimeSeries_Cases.pdf"), p_ts, width = 10, height = 6)
 
 # ==============================================================================
-# 8. STATISTICAL / MACHINE LEARNING MODEL DEVELOPMENT AND AIC/BIC/IMPORTANCE
+# 8. STATISTICAL METRICS (R2_OOS vs PEARSON r2 + BLOCK BOOTSTRAP 95% CIs)
 # ==============================================================================
 
-# Helper function to compute Gaussian Log-Likelihood AIC and BIC for any regression model
-# (parametric or non-parametric ML, using effective parameters k = p + 1)
-compute_aic_bic <- function(obs, pred, n_params) {
-  n   <- length(obs)
-  rss <- sum((obs - pred)^2)
-  sigma2 <- rss / n
-  loglik <- -0.5 * n * (log(2 * pi) + log(sigma2) + 1)
-  aic <- -2 * loglik + 2 * (n_params + 1)
-  bic <- -2 * loglik + log(n) * (n_params + 1)
-  return(c(AIC = aic, BIC = bic))
+evaluate_predictions <- function(obs, pred, block_len = 12, n_boot = 1000, seed = 42) {
+  ok <- !is.na(obs) & !is.na(pred)
+  obs <- obs[ok]; pred <- pred[ok]
+  n <- length(obs)
+  err <- pred - obs
+  
+  rmse <- sqrt(mean(err^2))
+  mae  <- mean(abs(err))
+  mbe  <- mean(err)
+  sse  <- sum(err^2)
+  sst  <- sum((obs - mean(obs))^2)
+  r2_oos <- ifelse(sst > 0, 1.0 - (sse / sst), NA_real_)
+  r2_pearson <- if (sd(pred) > 0 && sd(obs) > 0) (cor(obs, pred)^2) else 0.0
+  
+  # Moving-block bootstrap 95% confidence intervals for RMSE and MAE
+  set.seed(seed)
+  if (n > block_len * 2) {
+    n_blocks <- ceiling(n / block_len)
+    starts <- seq_len(n - block_len + 1)
+    boot_mat <- replicate(n_boot, {
+      s_idx <- sample(starts, size = n_blocks, replace = TRUE)
+      idx <- unlist(lapply(s_idx, function(s) s:(s + block_len - 1)))[1:n]
+      e_b <- err[idx]
+      c(sqrt(mean(e_b^2)), mean(abs(e_b)))
+    })
+    rmse_ci <- quantile(boot_mat[1, ], probs = c(0.025, 0.975), na.rm = TRUE)
+    mae_ci  <- quantile(boot_mat[2, ], probs = c(0.025, 0.975), na.rm = TRUE)
+  } else {
+    rmse_ci <- c(NA_real_, NA_real_)
+    mae_ci  <- c(NA_real_, NA_real_)
+  }
+  
+  data.frame(
+    N          = n,
+    RMSE       = rmse,
+    RMSE_CI_Lo = rmse_ci[1],
+    RMSE_CI_Hi = rmse_ci[2],
+    MAE        = mae,
+    MAE_CI_Lo  = mae_ci[1],
+    MAE_CI_Hi  = mae_ci[2],
+    MBE        = mbe,
+    R2_oos     = r2_oos,
+    r2_Pearson = r2_pearson
+  )
 }
 
-set.seed(13)
-trainIndex <- createDataPartition(df_model$TEC, p = 0.80, list = FALSE)
-dataTrain  <- df_model[trainIndex, ]
-dataTest   <- df_model[-trainIndex, ]
-klobTest   <- envi_clean$Klobuchar_TEC[-trainIndex]
+# Build Contiguous Temporal Folds for caret::trainControl (with 12-epoch = 60-min buffer)
+make_contiguous_cv_folds <- function(n_rows, k_folds = 5, buffer = 12) {
+  fold_id <- cut(seq_len(n_rows), breaks = k_folds, labels = FALSE)
+  index_in  <- list()
+  index_out <- list()
+  for (k in seq_len(k_folds)) {
+    val_idx <- which(fold_id == k)
+    excl_lo <- max(1, min(val_idx) - buffer)
+    excl_hi <- min(n_rows, max(val_idx) + buffer)
+    trn_idx <- setdiff(seq_len(n_rows), excl_lo:excl_hi)
+    if (length(trn_idx) >= 30) {
+      index_in[[paste0("Fold", k)]]  <- trn_idx
+      index_out[[paste0("Fold", k)]] <- val_idx
+    }
+  }
+  list(index = index_in, indexOut = index_out)
+}
 
-trainControl_cv <- trainControl(method = "repeatedcv", number = 10, repeats = 5)
+# Unified model training helper with expanded regularised hyperparameter grids
+fit_and_predict_suite <- function(train_df, test_df, feature_cols, tag_label = "BlockSplit") {
+  cv_folds <- make_contiguous_cv_folds(nrow(train_df), k_folds = 5, buffer = 12)
+  ctrl_block <- trainControl(
+    method   = "cv",
+    index    = cv_folds$index,
+    indexOut = cv_folds$indexOut
+  )
+  
+  p_feat <- length(feature_cols)
+  tr_sub <- train_df[, c("TEC", feature_cols)]
+  te_sub <- test_df[, c("TEC", feature_cols)]
+  
+  # Full-rank subset for OLS LM (excluding deterministic linear combinations SID_Az_EW/NS if dSignal present)
+  lm_cols <- setdiff(feature_cols, c("SID_Az_EW", "SID_Az_NS"))
+  if (length(lm_cols) == 0) lm_cols <- feature_cols
+  
+  preds_out <- list()
+  times_out <- list()
+  models_out <- list()
+  
+  # 0. Local-Time Diurnal Harmonic Climatology Baseline (LT_Clim)
+  ptm <- Sys.time()
+  lt_mod <- lm(TEC ~ LT_sin + LT_cos + DOY_sin + DOY_cos, data = train_df)
+  t_tr <- as.numeric(difftime(Sys.time(), ptm, units = "secs"))
+  ptm2 <- Sys.time()
+  preds_out[["LT_Clim"]] <- as.numeric(predict(lt_mod, newdata = test_df))
+  times_out[["LT_Clim"]] <- c(t_tr, as.numeric(difftime(Sys.time(), ptm2, units = "secs")))
+  models_out[["LT_Clim"]] <- lt_mod
+  
+  # 1. Full-Rank OLS Linear Model (LM)
+  ptm <- Sys.time()
+  fit_lm <- train(TEC ~ ., data = train_df[, c("TEC", lm_cols)],
+                  preProcess = c("center", "scale"), method = "lm", trControl = ctrl_block)
+  t_tr <- as.numeric(difftime(Sys.time(), ptm, units = "secs"))
+  ptm2 <- Sys.time()
+  preds_out[["LM"]] <- as.numeric(predict(fit_lm, newdata = test_df[, lm_cols, drop = FALSE]))
+  times_out[["LM"]] <- c(t_tr, as.numeric(difftime(Sys.time(), ptm2, units = "secs")))
+  models_out[["LM"]] <- fit_lm
+  
+  # 2. L2-Regularised Ridge Linear Model (LM_Ridge, handles full p = 18 collinear matrix cleanly)
+  ptm <- Sys.time()
+  fit_ridge <- train(TEC ~ ., data = tr_sub, preProcess = c("center", "scale"),
+                     method = "glmnet", trControl = ctrl_block,
+                     tuneGrid = expand.grid(alpha = 0, lambda = 10^seq(-3, 2, length.out = 12)))
+  t_tr <- as.numeric(difftime(Sys.time(), ptm, units = "secs"))
+  ptm2 <- Sys.time()
+  preds_out[["LM_Ridge"]] <- as.numeric(predict(fit_ridge, newdata = te_sub))
+  times_out[["LM_Ridge"]] <- c(t_tr, as.numeric(difftime(Sys.time(), ptm2, units = "secs")))
+  models_out[["LM_Ridge"]] <- fit_ridge
+  
+  # 3. k-Nearest Neighbours (expanded regularised k grid)
+  ptm <- Sys.time()
+  fit_knn <- train(TEC ~ ., data = tr_sub, preProcess = c("center", "scale"),
+                   method = "knn", trControl = ctrl_block,
+                   tuneGrid = expand.grid(k = c(7, 11, 15, 21, 31, 45)))
+  t_tr <- as.numeric(difftime(Sys.time(), ptm, units = "secs"))
+  ptm2 <- Sys.time()
+  preds_out[["KNN"]] <- as.numeric(predict(fit_knn, newdata = te_sub))
+  times_out[["KNN"]] <- c(t_tr, as.numeric(difftime(Sys.time(), ptm2, units = "secs")))
+  models_out[["KNN"]] <- fit_knn
+  
+  # 4. Feedforward Neural Network (expanded 5 x 5 size/decay grid)
+  ptm <- Sys.time()
+  fit_nn <- train(TEC ~ ., data = tr_sub, preProcess = c("center", "scale"),
+                  method = "nnet", trControl = ctrl_block,
+                  tuneGrid = expand.grid(size = c(3, 5, 8, 12, 16),
+                                         decay = c(0.001, 0.01, 0.05, 0.1, 0.5)),
+                  linout = TRUE, maxit = 500, trace = FALSE)
+  t_tr <- as.numeric(difftime(Sys.time(), ptm, units = "secs"))
+  ptm2 <- Sys.time()
+  preds_out[["NN"]] <- as.numeric(predict(fit_nn, newdata = te_sub))
+  times_out[["NN"]] <- c(t_tr, as.numeric(difftime(Sys.time(), ptm2, units = "secs")))
+  models_out[["NN"]] <- fit_nn
+  
+  # 5. Random Forest (expanded regularised mtry / min.node.size >= 10 grid)
+  mtry_cand <- unique(pmin(p_feat, pmax(1, c(2, 4, 6, 9, 12))))
+  ptm <- Sys.time()
+  fit_rf <- train(TEC ~ ., data = tr_sub, preProcess = c("center", "scale"),
+                  method = "ranger", trControl = ctrl_block,
+                  importance = "permutation",
+                  tuneGrid = expand.grid(
+                    mtry = mtry_cand,
+                    splitrule = c("variance", "extratrees"),
+                    min.node.size = c(10, 20, 35, 50)
+                  ),
+                  num.threads = 1)
+  t_tr <- as.numeric(difftime(Sys.time(), ptm, units = "secs"))
+  ptm2 <- Sys.time()
+  preds_out[["RF"]] <- as.numeric(predict(fit_rf, newdata = te_sub))
+  times_out[["RF"]] <- c(t_tr, as.numeric(difftime(Sys.time(), ptm2, units = "secs")))
+  models_out[["RF"]] <- fit_rf
+  
+  # 6. Stochastic Gradient Boosting (expanded 4-D grid)
+  ptm <- Sys.time()
+  fit_sgb <- train(TEC ~ ., data = tr_sub, preProcess = c("center", "scale"),
+                   method = "gbm", trControl = ctrl_block, verbose = FALSE,
+                   tuneGrid = expand.grid(
+                     n.trees = c(100, 250, 500),
+                     interaction.depth = c(1, 2, 3, 5),
+                     shrinkage = c(0.01, 0.05, 0.1),
+                     n.minobsinnode = c(10, 20)
+                   ))
+  t_tr <- as.numeric(difftime(Sys.time(), ptm, units = "secs"))
+  ptm2 <- Sys.time()
+  preds_out[["SGB"]] <- as.numeric(predict(fit_sgb, newdata = te_sub))
+  times_out[["SGB"]] <- c(t_tr, as.numeric(difftime(Sys.time(), ptm2, units = "secs")))
+  models_out[["SGB"]] <- fit_sgb
+  
+  # 7. IS-GPS-200N Klobuchar Baseline
+  preds_out[["K"]] <- test_df$Klobuchar_TEC
+  times_out[["K"]] <- c(NA_real_, 0.001)
+  
+  metrics_rows <- lapply(names(preds_out), function(m) {
+    ev <- evaluate_predictions(obs = test_df$TEC, pred = preds_out[[m]])
+    ev$Model      <- m
+    ev$Split      <- tag_label
+    ev$Training_s <- times_out[[m]][1]
+    ev$Testing_s  <- times_out[[m]][2]
+    ev
+  })
+  metrics_df <- do.call(rbind, metrics_rows) %>%
+    dplyr::select(Split, Model, N, RMSE, RMSE_CI_Lo, RMSE_CI_Hi, MAE, MAE_CI_Lo, MAE_CI_Hi,
+                  MBE, R2_oos, r2_Pearson, Training_s, Testing_s)
+  
+  list(metrics = metrics_df, preds = preds_out, models = models_out)
+}
+
+# ==============================================================================
+# 9. VALIDATION REGIME A: CONTIGUOUS TEMPORAL BLOCK SPLIT (WITH 60-MIN BUFFER)
+# ==============================================================================
+
+build_contiguous_block_partition <- function(df_in, train_frac = 0.80, buffer_epochs = 12) {
+  tr_list <- list(); te_list <- list()
+  for (cs in unique(df_in$Case)) {
+    sub <- df_in[df_in$Case == cs, ]
+    n_c <- nrow(sub)
+    n_tr <- floor(n_c * train_frac)
+    te_start <- min(n_c, n_tr + buffer_epochs + 1)
+    tr_list[[cs]] <- sub[1:n_tr, ]
+    if (te_start < n_c) te_list[[cs]] <- sub[te_start:n_c, ]
+  }
+  list(train = do.call(rbind, tr_list), test = do.call(rbind, te_list))
+}
 
 cores <- max(1, parallel::detectCores() - 1)
 cl <- makePSOCKcluster(cores)
 registerDoParallel(cl)
 
-all_models_metrics <- list()
-importance_list    <- list()
-trained_models     <- list()
+block_part <- build_contiguous_block_partition(envi_clean, train_frac = 0.80, buffer_epochs = 12)
+az_block   <- append_directional_sid_features(block_part$train, block_part$test, vlf_meta)
+train_blk  <- az_block$train
+test_blk   <- az_block$eval
 
-p_features <- ncol(dataTrain) - 1
+cat(sprintf("\n--- REGIME A: CONTIGUOUS TEMPORAL BLOCK VALIDATION (Train N = %d, Buffer = 60 min/case, Test N = %d) ---\n",
+            nrow(train_blk), nrow(test_blk)))
 
-for (i in seq_along(model_abbreviations)) {
-  m_abbr <- model_abbreviations[i]
-  m_name <- model_names[i]
-  cat(sprintf("\n--- Training Model: %s (%s) ---\n", m_abbr, m_name))
-  
-  ptm <- Sys.time()
-  if (m_name == "lm") {
-    fit_mod <- train(
-      TEC ~ ., data = dataTrain,
-      preProcess = c("center", "scale"),
-      method = "lm",
-      trControl = trainControl_cv
-    )
-  } else if (m_name == "knn") {
-    fit_mod <- train(
-      TEC ~ ., data = dataTrain,
-      preProcess = c("center", "scale"),
-      method = "knn",
-      trControl = trainControl_cv,
-      tuneGrid = expand.grid(k = c(3, 5, 7, 9))
-    )
-  } else if (m_name == "nnet") {
-    fit_mod <- train(
-      TEC ~ ., data = dataTrain,
-      preProcess = c("center", "scale"),
-      method = "nnet",
-      trControl = trainControl_cv,
-      tuneGrid = expand.grid(size = c(5, 8), decay = c(0.01, 0.1)),
-      linout = TRUE, maxit = 500, trace = FALSE
-    )
-  } else if (m_name == "ranger") {
-    fit_mod <- train(
-      TEC ~ ., data = dataTrain,
-      preProcess = c("center", "scale"),
-      method = "ranger",
-      trControl = trainControl_cv,
-      importance = "permutation",
-      tuneGrid = expand.grid(
-        mtry = unique(pmax(1, c(floor(sqrt(p_features)), floor(p_features / 2)))),
-        splitrule = c("variance", "extratrees"),
-        min.node.size = c(3, 5)
-      ),
-      num.threads = 1
-    )
-  } else if (m_name == "gbm") {
-    fit_mod <- train(
-      TEC ~ ., data = dataTrain,
-      preProcess = c("center", "scale"),
-      method = "gbm",
-      trControl = trainControl_cv,
-      verbose = FALSE
-    )
+res_block <- fit_and_predict_suite(train_blk, test_blk, full_18_preds, tag_label = "Contiguous_Block")
+print(res_block$metrics, digits = 4)
+write.csv(res_block$metrics, file.path(out_dir, "Metrics_Contiguous_Block_2026.csv"), row.names = FALSE)
+
+# Save held-out Case-Specific diagnostics on the Contiguous Block Test Set (strictly NO training rows!)
+cat("\n--- HELD-OUT CASE-SPECIFIC DIAGNOSTICS (CONTIGUOUS BLOCK TEST SET ONLY) ---\n")
+case_heldout_rows <- list()
+for (cs in unique(test_blk$Case)) {
+  idx_c <- which(test_blk$Case == cs)
+  for (m in c("LT_Clim", "LM", "LM_Ridge", "KNN", "NN", "RF", "SGB", "K")) {
+    ev_c <- evaluate_predictions(test_blk$TEC[idx_c], res_block$preds[[m]][idx_c])
+    ev_c$Case  <- cs
+    ev_c$Model <- m
+    case_heldout_rows[[length(case_heldout_rows) + 1]] <- ev_c
   }
-  train_time <- as.numeric(difftime(Sys.time(), ptm, units = "secs"))
-  trained_models[[m_abbr]] <- fit_mod
-  
-  # Testing and Evaluation
-  ptm_test <- Sys.time()
-  preds <- as.numeric(predict(fit_mod, newdata = dataTest))
-  test_time <- as.numeric(difftime(Sys.time(), ptm_test, units = "secs"))
-  
-  pr <- postResample(pred = preds, obs = dataTest$TEC)
-  n_test <- nrow(dataTest)
-  adj_r2 <- 1 - (((1 - pr[["Rsquared"]]) * (n_test - 1)) / (n_test - p_features - 1))
-  ic_vals <- compute_aic_bic(obs = dataTest$TEC, pred = preds, n_params = p_features)
-  
-  # For OLS Linear Model, also print exact parametric train AIC/BIC
-  if (m_name == "lm") {
-    cat(sprintf("Parametric LM Train AIC = %.2f | BIC = %.2f\n",
-                AIC(fit_mod$finalModel), BIC(fit_mod$finalModel)))
-  }
-  
-  # Extract Predictor Importance (0-100 normalised scale)
-  vi <- tryCatch({
-    imp_obj <- varImp(fit_mod, scale = TRUE)$importance
-    data.frame(Predictor = rownames(imp_obj), Importance = imp_obj[, 1], Model = m_abbr)
-  }, error = function(e) NULL)
-  if (!is.null(vi)) importance_list[[m_abbr]] <- vi
-  
-  # Save Predictions vs Observations CSV
-  po_df <- data.frame(pred = preds, real = dataTest$TEC)
-  write.csv(po_df, file.path(out_dir, m_abbr, paste0(m_abbr, "_predictions.csv")), row.names = FALSE)
-  
-  # Individual P-O Plot
-  pdf(file = file.path(out_dir, m_abbr, paste0(m_abbr, "_PO_plot.pdf")), width = 6, height = 6)
-  lim_max <- max(c(dataTest$TEC, preds), na.rm = TRUE) * 1.05
-  plot(dataTest$TEC, preds,
-       xlim = c(0, lim_max), ylim = c(0, lim_max),
-       pch = 19, col = rgb(0.1, 0.3, 0.6, 0.5),
-       main = paste0("Observed vs. ", m_abbr, "-Predicted TEC [TECU]"),
-       xlab = "Observed TEC [TECU]", ylab = paste0(m_abbr, " Predicted TEC [TECU]"))
-  abline(0, 1, col = "red", lwd = 2)
-  dev.off()
-  
-  all_models_metrics[[i]] <- data.frame(
-    name        = m_abbr,
-    RMSE        = pr[["RMSE"]],
-    Rsquared    = pr[["Rsquared"]],
-    adjRsquared = adj_r2,
-    MAE         = pr[["MAE"]],
-    AIC         = ic_vals[["AIC"]],
-    BIC         = ic_vals[["BIC"]],
-    training_s  = train_time,
-    testing_s   = test_time
-  )
 }
+case_heldout_df <- do.call(rbind, case_heldout_rows) %>%
+  dplyr::select(Case, Model, N, RMSE, MAE, MBE, R2_oos, r2_Pearson)
+print(case_heldout_df, digits = 4)
+write.csv(case_heldout_df, file.path(out_dir, "Metrics_HeldOut_ByCase_Block_2026.csv"), row.names = FALSE)
+
+# Imputation Sensitivity Check (Strict Complete-Case vs. Causal LOCF on RF & LM_Ridge)
+locf_part <- build_contiguous_block_partition(envi_causal_locf, train_frac = 0.80, buffer_epochs = 12)
+az_locf   <- append_directional_sid_features(locf_part$train, locf_part$test, vlf_meta)
+res_locf  <- fit_and_predict_suite(az_locf$train, az_locf$eval, full_18_preds, tag_label = "Causal_LOCF_Block")
+write.csv(res_locf$metrics, file.path(out_dir, "Metrics_Imputation_Sensitivity_LOCF_2026.csv"), row.names = FALSE)
+cat("\n--- IMPUTATION SENSITIVITY (CAUSAL LOCF MAXGAP = 6) ---\n")
+print(res_locf$metrics[, c("Model", "N", "RMSE", "MAE", "R2_oos")], digits = 4)
+
+# ==============================================================================
+# 10. VALIDATION REGIME B: LEAVE-ONE-STORM-OUT (LOSO) CROSS-STORM VALIDATION
+# ==============================================================================
+
+storm_cases <- intersect(c("Case1_Jan2026", "Case2_Jul2026"), unique(envi_clean$Case))
+loso_metrics_list <- list()
+loso_preds_store  <- list()
+
+if (length(storm_cases) == 2) {
+  cat("\n--- REGIME B: LEAVE-ONE-STORM-OUT (LOSO) CROSS-STORM VALIDATION ---\n")
+  # B1: Train on Case 1 (Jan 2026) -> Test on Case 2 (Jul 2026)
+  az_1to2 <- append_directional_sid_features(
+    envi_clean[envi_clean$Case == "Case1_Jan2026", ],
+    envi_clean[envi_clean$Case == "Case2_Jul2026", ],
+    vlf_meta
+  )
+  res_1to2 <- fit_and_predict_suite(az_1to2$train, az_1to2$eval, full_18_preds, tag_label = "Train_Jan_Test_Jul")
+  loso_metrics_list[[1]] <- res_1to2$metrics
+  loso_preds_store[["Train_Jan_Test_Jul"]] <- list(obs = az_1to2$eval$TEC, preds = res_1to2$preds)
+  
+  # B2: Train on Case 2 (Jul 2026) -> Test on Case 1 (Jan 2026)
+  az_2to1 <- append_directional_sid_features(
+    envi_clean[envi_clean$Case == "Case2_Jul2026", ],
+    envi_clean[envi_clean$Case == "Case1_Jan2026", ],
+    vlf_meta
+  )
+  res_2to1 <- fit_and_predict_suite(az_2to1$train, az_2to1$eval, full_18_preds, tag_label = "Train_Jul_Test_Jan")
+  loso_metrics_list[[2]] <- res_2to1$metrics
+  loso_preds_store[["Train_Jul_Test_Jan"]] <- list(obs = az_2to1$eval$TEC, preds = res_2to1$preds)
+  
+  loso_all_df <- do.call(rbind, loso_metrics_list)
+  print(loso_all_df, digits = 4)
+  write.csv(loso_all_df, file.path(out_dir, "Metrics_LOSO_CrossStorm_2026.csv"), row.names = FALSE)
+}
+
+# ==============================================================================
+# 11. FEATURE-GROUP ABLATION EXPERIMENTS (INCREMENTAL CONTRIBUTION VS [8])
+# ==============================================================================
+
+cat("\n--- FEATURE-GROUP ABLATION EXPERIMENTS (CONTIGUOUS BLOCK VALIDATION) ---\n")
+geom_only_cols <- intersect(c("Bx", "By", "Bz"), names(train_blk))
+vlf_only_cols  <- grep("^signal_", names(train_blk), value = TRUE)
+roc_cols       <- c(intersect(c("dBx", "dBy", "dBz"), names(train_blk)),
+                    grep("^dSignal_", names(train_blk), value = TRUE))
+az_cols        <- c("SID_Az_EW", "SID_Az_NS")
+lt_cols        <- c("LT_sin", "LT_cos", "DOY_sin", "DOY_cos")
+
+ablation_sets <- list(
+  M1_Geomag_Only_Ref8   = geom_only_cols,
+  M2_VLF_Only           = vlf_only_cols,
+  M3_Geomag_plus_VLF    = c(geom_only_cols, vlf_only_cols),
+  M4_Geomag_VLF_ROC     = c(geom_only_cols, vlf_only_cols, roc_cols),
+  M5_Full_Ambient       = c(geom_only_cols, vlf_only_cols, roc_cols, az_cols),
+  M6_LocalTime_Only     = lt_cols,
+  M7_LocalTime_FullAmb  = c(lt_cols, geom_only_cols, vlf_only_cols, roc_cols, az_cols)
+)
+
+cv_blk <- make_contiguous_cv_folds(nrow(train_blk), k_folds = 5, buffer = 12)
+ctrl_abl <- trainControl(method = "cv", index = cv_blk$index, indexOut = cv_blk$indexOut)
+
+ablation_results <- lapply(names(ablation_sets), function(ab_name) {
+  fcols <- ablation_sets[[ab_name]]
+  p_ab  <- length(fcols)
+  
+  fit_rf_ab <- train(
+    TEC ~ ., data = train_blk[, c("TEC", fcols)],
+    preProcess = c("center", "scale"), method = "ranger", trControl = ctrl_abl,
+    tuneGrid = expand.grid(
+      mtry = unique(pmin(p_ab, pmax(1, c(2, floor(sqrt(p_ab)), floor(p_ab / 2))))),
+      splitrule = c("variance", "extratrees"),
+      min.node.size = c(10, 20, 35)
+    ),
+    num.threads = 1
+  )
+  pred_rf <- as.numeric(predict(fit_rf_ab, newdata = test_blk[, fcols, drop = FALSE]))
+  ev_rf   <- evaluate_predictions(test_blk$TEC, pred_rf)
+  ev_rf$Configuration <- ab_name
+  ev_rf$n_Predictors  <- p_ab
+  ev_rf$Learner       <- "RF"
+  
+  fit_rg_ab <- train(
+    TEC ~ ., data = train_blk[, c("TEC", fcols)],
+    preProcess = c("center", "scale"), method = "glmnet", trControl = ctrl_abl,
+    tuneGrid = expand.grid(alpha = 0, lambda = 10^seq(-3, 2, length.out = 10))
+  )
+  pred_rg <- as.numeric(predict(fit_rg_ab, newdata = test_blk[, fcols, drop = FALSE]))
+  ev_rg   <- evaluate_predictions(test_blk$TEC, pred_rg)
+  ev_rg$Configuration <- ab_name
+  ev_rg$n_Predictors  <- p_ab
+  ev_rg$Learner       <- "LM_Ridge"
+  
+  rbind(ev_rf, ev_rg)
+})
+
+ablation_df <- do.call(rbind, ablation_results) %>%
+  dplyr::select(Configuration, n_Predictors, Learner, RMSE, RMSE_CI_Lo, RMSE_CI_Hi, MAE, MBE, R2_oos, r2_Pearson)
+print(ablation_df, digits = 4)
+write.csv(ablation_df, file.path(out_dir, "Ablation_FeatureGroups_2026.csv"), row.names = FALSE)
+
+# ==============================================================================
+# 12. MULTI-HORIZON FORECASTING (h = 0, 5, 15, 30 MIN) + PERSISTENCE & AR/ARX
+# ==============================================================================
+
+cat("\n--- MULTI-HORIZON FORECASTING: NOWCAST (0m) VS. FORECAST (5m, 15m, 30m) ---\n")
+horizons_min <- c(0, 5, 15, 30)
+horizon_rows <- list()
+
+for (h_min in horizons_min) {
+  L_steps <- h_min / 5L
+  dt_h <- as.data.table(copy(envi_clean))
+  dt_h[, `:=`(
+    TEC_target     = shift(TEC, n = L_steps, type = "lead"),
+    Klob_target    = shift(Klobuchar_TEC, n = L_steps, type = "lead"),
+    ts_target      = shift(datetime, n = L_steps, type = "lead"),
+    TEC_lag0       = TEC,
+    TEC_lag1       = shift(TEC, n = 1L, type = "lag"),
+    TEC_lag2       = shift(TEC, n = 2L, type = "lag"),
+    ts_lag2        = shift(datetime, n = 2L, type = "lag")
+  ), by = Case]
+  
+  # Enforce exact temporal continuity across target lead and AR lags
+  dt_h <- dt_h[
+    !is.na(TEC_target) & !is.na(TEC_lag2) &
+      as.numeric(difftime(ts_target, datetime, units = "mins")) == h_min &
+      as.numeric(difftime(datetime, ts_lag2, units = "mins")) == 10
+  ]
+  df_h <- as.data.frame(dt_h)
+  
+  part_h <- build_contiguous_block_partition(df_h, train_frac = 0.80, buffer_epochs = max(12, L_steps + 6))
+  az_h   <- append_directional_sid_features(part_h$train, part_h$test, vlf_meta)
+  tr_h   <- az_h$train
+  te_h   <- az_h$eval
+  
+  cv_h <- make_contiguous_cv_folds(nrow(tr_h), k_folds = 5, buffer = 12)
+  ctrl_h <- trainControl(method = "cv", index = cv_h$index, indexOut = cv_h$indexOut)
+  
+  # Ambient-Only RF (no lagged TEC required at rover/monitor)
+  fit_rf_amb <- train(
+    TEC_target ~ ., data = tr_h[, c("TEC_target", full_18_preds)],
+    preProcess = c("center", "scale"), method = "ranger", trControl = ctrl_h,
+    tuneGrid = expand.grid(mtry = c(4, 9), splitrule = "extratrees", min.node.size = c(10, 20)),
+    num.threads = 1
+  )
+  p_rf_amb <- as.numeric(predict(fit_rf_amb, newdata = te_h[, full_18_preds]))
+  
+  # Ambient + LocalTime RF
+  amb_lt_cols <- c(lt_cols, full_18_preds)
+  fit_rf_amblt <- train(
+    TEC_target ~ ., data = tr_h[, c("TEC_target", amb_lt_cols)],
+    preProcess = c("center", "scale"), method = "ranger", trControl = ctrl_h,
+    tuneGrid = expand.grid(mtry = c(4, 10), splitrule = "extratrees", min.node.size = c(10, 20)),
+    num.threads = 1
+  )
+  p_rf_amblt <- as.numeric(predict(fit_rf_amblt, newdata = te_h[, amb_lt_cols]))
+  
+  # Klobuchar at target timestamp
+  ev_list <- list(
+    cbind(Horizon_min = h_min, Method = "RF_Ambient_Only",    evaluate_predictions(te_h$TEC_target, p_rf_amb)),
+    cbind(Horizon_min = h_min, Method = "RF_Ambient_plus_LT", evaluate_predictions(te_h$TEC_target, p_rf_amblt)),
+    cbind(Horizon_min = h_min, Method = "Klobuchar_IS200N",   evaluate_predictions(te_h$TEC_target, te_h$Klob_target))
+  )
+  
+  # For true forecasting horizons (h > 0), compare Persistence, AR(3), and ARX(3)+Ambient
+  if (h_min > 0) {
+    p_pers <- te_h$TEC_lag0
+    fit_ar <- lm(TEC_target ~ TEC_lag0 + TEC_lag1 + TEC_lag2, data = tr_h)
+    p_ar   <- as.numeric(predict(fit_ar, newdata = te_h))
+    
+    arx_cols <- c("TEC_lag0", "TEC_lag1", "TEC_lag2", full_18_preds)
+    fit_arx <- train(
+      TEC_target ~ ., data = tr_h[, c("TEC_target", arx_cols)],
+      preProcess = c("center", "scale"), method = "glmnet", trControl = ctrl_h,
+      tuneGrid = expand.grid(alpha = 0, lambda = 10^seq(-3, 1, length.out = 8))
+    )
+    p_arx <- as.numeric(predict(fit_arx, newdata = te_h[, arx_cols]))
+    
+    ev_list <- c(ev_list, list(
+      cbind(Horizon_min = h_min, Method = "Persistence",       evaluate_predictions(te_h$TEC_target, p_pers)),
+      cbind(Horizon_min = h_min, Method = "AR3_TimeSeries",    evaluate_predictions(te_h$TEC_target, p_ar)),
+      cbind(Horizon_min = h_min, Method = "ARX3_plus_Ambient", evaluate_predictions(te_h$TEC_target, p_arx))
+    ))
+  }
+  horizon_rows[[length(horizon_rows) + 1]] <- do.call(rbind, ev_list)
+}
+
+horizon_df <- do.call(rbind, horizon_rows)
+print(horizon_df[, c("Horizon_min", "Method", "N", "RMSE", "MAE", "MBE", "R2_oos")], digits = 4)
+write.csv(horizon_df, file.path(out_dir, "Forecasting_Horizons_2026.csv"), row.names = FALSE)
 
 stopCluster(cl)
 registerDoSEQ()
 
 # ==============================================================================
-# 9. EVALUATE KLOBUCHAR BASELINE ON IDENTICAL TEST SET AND FULL DATASET
+# 13. MAGNITUDE-STRATIFIED ERRORS & EXTREME-EVENT DETECTION SKILL (>35 / >50 TECU)
 # ==============================================================================
 
-ptm_k <- Sys.time()
-klob_all_verify <- compute_klobuchar_vtec(envi_clean[-trainIndex, ], klobuchar_coeff)
-klob_time <- as.numeric(difftime(Sys.time(), ptm_k, units = "secs"))
+# Pool out-of-sample LOSO cross-storm predictions (every epoch in Case 1 & Case 2 tested out-of-storm)
+if (length(loso_preds_store) == 2) {
+  pooled_obs <- c(loso_preds_store[["Train_Jul_Test_Jan"]]$obs,
+                  loso_preds_store[["Train_Jan_Test_Jul"]]$obs)
+  eval_pool_source <- "LOSO_Pooled"
+  get_pooled_pred <- function(m) {
+    c(loso_preds_store[["Train_Jul_Test_Jan"]]$preds[[m]],
+      loso_preds_store[["Train_Jan_Test_Jul"]]$preds[[m]])
+  }
+} else {
+  pooled_obs <- test_blk$TEC
+  eval_pool_source <- "Contiguous_Block_Test"
+  get_pooled_pred <- function(m) res_block$preds[[m]]
+}
 
-kl_pr <- postResample(pred = klobTest, obs = dataTest$TEC)
-n_test <- nrow(dataTest)
-kl_adj_r2 <- 1 - (((1 - kl_pr[["Rsquared"]]) * (n_test - 1)) / (n_test - 8 - 1)) # 8 broadcast coeffs
-kl_ic <- compute_aic_bic(obs = dataTest$TEC, pred = klobTest, n_params = 8)
+tec_bins <- cut(pooled_obs, breaks = c(-Inf, 10, 30, 50, Inf),
+                labels = c("Low_Trough (<10 TECU)", "Moderate (10-30 TECU)",
+                           "Elevated (30-50 TECU)", "Extreme_SED (>50 TECU)"))
 
-write.csv(data.frame(pred = klobTest, real = dataTest$TEC),
-          file.path(out_dir, "Klobuchar", "Klobuchar_predictions.csv"), row.names = FALSE)
+strat_rows <- list()
+for (m in c("RF", "SGB", "LM_Ridge", "K")) {
+  mp <- get_pooled_pred(m)
+  for (b_lbl in levels(tec_bins)) {
+    idx_b <- which(tec_bins == b_lbl)
+    if (length(idx_b) > 0) {
+      err_b <- mp[idx_b] - pooled_obs[idx_b]
+      strat_rows[[length(strat_rows) + 1]] <- data.frame(
+        Source = eval_pool_source,
+        Model  = m,
+        Regime = b_lbl,
+        Count  = length(idx_b),
+        RMSE   = sqrt(mean(err_b^2)),
+        MAE    = mean(abs(err_b)),
+        MBE    = mean(err_b),
+        L1_Range_RMSE_m = sqrt(mean(err_b^2)) * 0.16237
+      )
+    }
+  }
+}
+strat_df <- do.call(rbind, strat_rows)
+cat("\n--- MAGNITUDE-STRATIFIED ERROR & L1 RANGE-DELAY AUDIT ---\n")
+print(strat_df, digits = 4)
+write.csv(strat_df, file.path(out_dir, "Magnitude_Stratified_Errors_2026.csv"), row.names = FALSE)
 
-all_models_metrics[[length(model_abbreviations) + 1]] <- data.frame(
-  name        = "K",
-  RMSE        = kl_pr[["RMSE"]],
-  Rsquared    = kl_pr[["Rsquared"]],
-  adjRsquared = kl_adj_r2,
-  MAE         = kl_pr[["MAE"]],
-  AIC         = kl_ic[["AIC"]],
-  BIC         = kl_ic[["BIC"]],
-  training_s  = NA_real_,
-  testing_s   = klob_time
-)
-
-final_metrics_df <- do.call(rbind, all_models_metrics)
-write.csv(final_metrics_df, file.path(out_dir, "All_Models_Metrics_2026.csv"), row.names = FALSE)
-
-cat("\n====================================================================\n")
-cat(" MASTER PERFORMANCE METRICS TABLE (TEST PARTITION + KLOBUCHAR)\n")
-cat("====================================================================\n")
-print(final_metrics_df, digits = 4)
-
-# Case-specific evaluation (Case 1: Severe Jan Storm vs Case 2: Moderate Jul Storm)
-best_mod_name <- final_metrics_df$name[which.min(final_metrics_df$RMSE[final_metrics_df$name != "K"])]
-best_fit      <- trained_models[[best_mod_name]]
-envi_clean$Best_ML_Pred <- as.numeric(predict(best_fit, newdata = df_model))
-
-cat(sprintf("\n--- Case-Specific Stratification (Best Model: %s vs. Klobuchar) ---\n", best_mod_name))
-for (cs in unique(envi_clean$Case)) {
-  sub_df <- envi_clean[envi_clean$Case == cs, ]
-  pr_ml  <- postResample(sub_df$Best_ML_Pred, sub_df$TEC)
-  pr_kl  <- postResample(sub_df$Klobuchar_TEC, sub_df$TEC)
-  cat(sprintf("%s (N=%d) | %s: RMSE=%.3f TECU, R2=%.4f | Klobuchar: RMSE=%.3f TECU, R2=%.4f\n",
-              cs, nrow(sub_df), best_mod_name, pr_ml[["RMSE"]], pr_ml[["Rsquared"]],
-              pr_kl[["RMSE"]], pr_kl[["Rsquared"]]))
+# Extreme-Event Binary Detection Metrics at Thresholds 35 TECU and 50 TECU
+detect_rows <- list()
+for (thr in c(35, 50)) {
+  obs_ev <- pooled_obs >= thr
+  if (sum(obs_ev) > 0) {
+    for (m in c("RF", "SGB", "LM_Ridge", "K")) {
+      prd_ev <- get_pooled_pred(m) >= thr
+      tp <- sum(obs_ev & prd_ev)
+      fp <- sum(!obs_ev & prd_ev)
+      fn <- sum(obs_ev & !prd_ev)
+      prec <- ifelse((tp + fp) > 0, tp / (tp + fp), 0)
+      rec  <- ifelse((tp + fn) > 0, tp / (tp + fn), 0)
+      f1   <- ifelse((prec + rec) > 0, 2 * prec * rec / (prec + rec), 0)
+      detect_rows[[length(detect_rows) + 1]] <- data.frame(
+        Threshold_TECU = thr, Model = m, Events_Obs = sum(obs_ev),
+        TP = tp, FP = fp, FN = fn, Precision = prec, Recall_POD = rec, F1_Score = f1
+      )
+    }
+  }
+}
+if (length(detect_rows) > 0) {
+  detect_df <- do.call(rbind, detect_rows)
+  cat("\n--- EXTREME-EVENT DETECTION PERFORMANCE ---\n")
+  print(detect_df, digits = 4)
+  write.csv(detect_df, file.path(out_dir, "Extreme_Event_Detection_2026.csv"), row.names = FALSE)
 }
 
 # ==============================================================================
-# 10. PUBLICATION-QUALITY COMPOSITE PLOTS (P-O GRID, METRICS, IMPORTANCE)
+# 14. PUBLICATION-QUALITY REVISED FIGURES (NO NON-PARAMETRIC AIC/BIC/adjR2)
 # ==============================================================================
 
-# 10a. 6-Panel Predicted vs. Observed (P-O) Diagram
+# Save Contiguous-Block Predictions for each model
+for (m in names(res_block$preds)) {
+  dir.create(file.path(out_dir, ifelse(m == "K", "Klobuchar", m)), showWarnings = FALSE)
+  write.csv(
+    data.frame(datetime = test_blk$datetime, Case = test_blk$Case,
+               real = test_blk$TEC, pred = res_block$preds[[m]]),
+    file.path(out_dir, ifelse(m == "K", "Klobuchar", m), paste0(m, "_block_predictions.csv")),
+    row.names = FALSE
+  )
+}
+
+# 14a. Predicted vs. Observed (P-O) Grid on Contiguous Temporal Block Test Set
+plot_models_po <- c("LM_Ridge", "KNN", "NN", "RF", "SGB", "K")
 pdf(width = 15, height = 9, file = file.path(out_dir, "All_Observed_Predicted_PO_2026.pdf"))
 par(mfrow = c(2, 3), mar = c(5, 5.2, 4, 1.5) + 0.1)
-lim_global <- max(c(dataTest$TEC, klobTest), na.rm = TRUE) * 1.1
+lim_global <- max(c(test_blk$TEC, unlist(res_block$preds[plot_models_po])), na.rm = TRUE) * 1.08
 
-for (m_abbr in model_abbreviations) {
-  m_df <- read.csv(file.path(out_dir, m_abbr, paste0(m_abbr, "_predictions.csv")))
-  plot(m_df$real, m_df$pred,
+for (m_abbr in plot_models_po) {
+  col_pt <- ifelse(m_abbr == "K", rgb(0.65, 0.2, 0.2, 0.50), rgb(0.15, 0.35, 0.65, 0.50))
+  plot(test_blk$TEC, res_block$preds[[m_abbr]],
        xlim = c(0, lim_global), ylim = c(0, lim_global),
-       pch = 19, col = rgb(0.15, 0.35, 0.65, 0.45),
-       cex.main = 1.6, cex.lab = 1.5, cex.axis = 1.3,
-       main = paste0("Observed vs. ", m_abbr, " TEC"),
-       xlab = "Observed TEC [TECU]", ylab = paste0(m_abbr, " TEC [TECU]"))
+       pch = 19, col = col_pt,
+       cex.main = 1.5, cex.lab = 1.4, cex.axis = 1.25,
+       main = paste0("Held-Out Block: Observed vs. ", m_abbr),
+       xlab = "Observed VTEC [TECU]", ylab = paste0(m_abbr, " VTEC [TECU]"))
   abline(0, 1, col = "red", lwd = 2.2)
 }
-
-plot(dataTest$TEC, klobTest,
-     xlim = c(0, lim_global), ylim = c(0, lim_global),
-     pch = 19, col = rgb(0.65, 0.2, 0.2, 0.45),
-     cex.main = 1.6, cex.lab = 1.5, cex.axis = 1.3,
-     main = "Observed vs. Klobuchar TEC",
-     xlab = "Observed TEC [TECU]", ylab = "Klobuchar TEC [TECU]")
-abline(0, 1, col = "red", lwd = 2.2)
 par(mfrow = c(1, 1))
 dev.off()
 
-# 10b. 6-Panel Performance Comparison Bar Chart (RMSE, MAE, adjR2, AIC, BIC, Time)
-pdf(width = 14, height = 9, file = file.path(out_dir, "Model_Performance_Comparison_2026.pdf"))
-par(mfrow = c(2, 3), mar = c(5, 5, 4, 1.5))
+# 14b. 4-Panel Performance Comparison Bar Chart (RMSE + 95% CI, MAE + 95% CI, R2_oos, MBE)
+pdf(width = 13, height = 8.5, file = file.path(out_dir, "Model_Performance_Comparison_2026.pdf"))
+par(mfrow = c(2, 2), mar = c(6, 5, 4, 1.5))
+bm <- res_block$metrics
 
-plot_metric_bar <- function(vals, names_vec, ylab_str, title_str) {
-  vals_clean <- ifelse(is.na(vals), 0, vals)
-  ymax <- max(vals_clean, na.rm = TRUE) * 1.35
-  ymin <- min(0, min(vals_clean, na.rm = TRUE) * 1.2)
-  bc <- barplot(vals_clean, names.arg = names_vec, las = 2, col = "gray80", border = "firebrick",
-                ylim = c(ymin, ymax), ylab = ylab_str, main = title_str, cex.names = 1.1)
-  text(x = bc, y = pmax(vals_clean, 0), labels = round(vals_clean, 2),
-       pos = 3, cex = 0.95, col = "black", font = 2)
-}
+bc1 <- barplot(bm$RMSE, names.arg = bm$Model, las = 2, col = "gray82", border = "firebrick",
+               ylim = c(0, max(bm$RMSE_CI_Hi, bm$RMSE, na.rm = TRUE) * 1.25),
+               ylab = "RMSE [TECU]", main = "Out-of-Block RMSE [TECU] (with 95% Block-Boot CI)")
+arrows(bc1, bm$RMSE_CI_Lo, bc1, bm$RMSE_CI_Hi, angle = 90, code = 3, length = 0.05, lwd = 1.5)
+text(x = bc1, y = pmax(bm$RMSE_CI_Hi, bm$RMSE, na.rm = TRUE), labels = round(bm$RMSE, 2), pos = 3, cex = 0.85, font = 2)
 
-plot_metric_bar(final_metrics_df$RMSE, final_metrics_df$name, "RMSE [TECU]", "RMSE [TECU]")
-plot_metric_bar(final_metrics_df$MAE, final_metrics_df$name, "MAE [TECU]", "MAE [TECU]")
-plot_metric_bar(final_metrics_df$adjRsquared * 100, final_metrics_df$name, "Adjusted R² [%]", "Adjusted R² [%]")
-plot_metric_bar(final_metrics_df$AIC, final_metrics_df$name, "AIC", "Akaike Info Criterion (AIC)")
-plot_metric_bar(final_metrics_df$BIC, final_metrics_df$name, "BIC", "Bayesian Info Criterion (BIC)")
-plot_metric_bar(final_metrics_df$training_s, final_metrics_df$name, "Time [s]", "Training Time [s]")
+bc2 <- barplot(bm$MAE, names.arg = bm$Model, las = 2, col = "gray82", border = "steelblue4",
+               ylim = c(0, max(bm$MAE_CI_Hi, bm$MAE, na.rm = TRUE) * 1.25),
+               ylab = "MAE [TECU]", main = "Out-of-Block MAE [TECU] (with 95% Block-Boot CI)")
+arrows(bc2, bm$MAE_CI_Lo, bc2, bm$MAE_CI_Hi, angle = 90, code = 3, length = 0.05, lwd = 1.5)
+text(x = bc2, y = pmax(bm$MAE_CI_Hi, bm$MAE, na.rm = TRUE), labels = round(bm$MAE, 2), pos = 3, cex = 0.85, font = 2)
+
+r2_pct <- bm$R2_oos * 100
+bc3 <- barplot(r2_pct, names.arg = bm$Model, las = 2, col = "gray82", border = "darkgreen",
+               ylim = c(min(0, min(r2_pct, na.rm = TRUE) * 1.25), 105),
+               ylab = "Out-of-Sample R2_oos [%]", main = "Out-of-Sample Determination R2_oos [%]")
+abline(h = 0, lty = 2)
+text(x = bc3, y = pmax(r2_pct, 0), labels = round(r2_pct, 1), pos = 3, cex = 0.85, font = 2)
+
+bc4 <- barplot(bm$MBE, names.arg = bm$Model, las = 2, col = "gray82", border = "purple4",
+               ylim = c(min(-2, min(bm$MBE) * 1.35), max(2, max(bm$MBE) * 1.35)),
+               ylab = "Mean Bias Error [TECU]", main = "Out-of-Block Mean Bias Error (Pred - Obs) [TECU]")
+abline(h = 0, lty = 2)
+text(x = bc4, y = ifelse(bm$MBE >= 0, bm$MBE, 0), labels = round(bm$MBE, 2), pos = 3, cex = 0.85, font = 2)
 par(mfrow = c(1, 1))
 dev.off()
 
-# 10c. Statistical Importance of Predictors Plot
-if (length(importance_list) > 0) {
-  imp_df <- do.call(rbind, importance_list)
-  write.csv(imp_df, file.path(out_dir, "Predictor_Importance_2026.csv"), row.names = FALSE)
-  
+# 14c. Leak-Free Block-Validated Predictor Importance Plot
+imp_models <- c("LM_Ridge", "NN", "RF", "SGB")
+imp_list <- lapply(imp_models, function(m) {
+  tryCatch({
+    vi <- varImp(res_block$models[[m]], scale = TRUE)$importance
+    data.frame(Predictor = rownames(vi), Importance = vi[, 1], Model = m)
+  }, error = function(e) NULL)
+})
+imp_df <- do.call(rbind, Filter(Negate(is.null), imp_list))
+if (!is.null(imp_df) && nrow(imp_df) > 0) {
+  write.csv(imp_df, file.path(out_dir, "Predictor_Importance_LeakFree_2026.csv"), row.names = FALSE)
   p_imp <- ggplot(imp_df, aes(x = reorder(Predictor, Importance), y = Importance, fill = Model)) +
     geom_col(position = "dodge") +
     coord_flip() +
@@ -785,12 +1158,12 @@ if (length(importance_list) > 0) {
     theme_bw(base_size = 11) +
     theme(legend.position = "none") +
     labs(
-      title = "Statistical and Machine Learning Predictor Importance (Normalised 0-100%)",
+      title = "Contiguous-Block Validated Predictor Importance (Normalised 0-100%)",
       x = "Ambient-Awareness Predictor", y = "Relative Importance [%]"
     )
   ggsave(file.path(out_dir, "Predictor_Importance_Plot_2026.pdf"), p_imp, width = 14, height = 6)
 }
 
-cat("\nPipeline completed successfully. All figures and CSV tables saved in:", out_dir, "\n")
+cat("\nRevised leak-free pipeline completed successfully. Outputs saved in:", out_dir, "\n")
 sink()
 options(warn = oldw)
